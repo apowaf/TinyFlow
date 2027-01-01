@@ -36,6 +36,9 @@ internal object Models {
     private const val REV = "0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239"
     val vad = ModelFile("silero_vad.onnx", 1936861, "4f4fd094f7d05a852d037c5c190c91fd2c0b87047f4f788da63ad7322e7fbc13")
     val para = ModelFile("tinypar.tpar", 714826, "cc84c450dd4e4fd84932e09f1e4154cced22ce2026a2e949d26ceeca072a4d50")
+    val lid = ModelFile("tinylid.bin", 3877996, "40237963d6012b31ac8a62a3efe887f0a1a1a07ed6dd99bf0b3e48b739029876")
+    val detecting = MutableStateFlow(false)
+    val detectorError = MutableStateFlow(false)
     val current = MutableStateFlow<Language?>(null)
     val download = MutableStateFlow<Download?>(null)
     // Incremented whenever an installed file is invalidated, including shared files.
@@ -65,7 +68,7 @@ internal object Models {
         download.value = null
     }
 
-    private fun choices(context: Context): List<Language> {
+    internal fun choices(context: Context): List<Language> {
         val prefs = context.getSharedPreferences("models", Context.MODE_PRIVATE)
         val codes = prefs.getString("choices", null)
         if (codes == null) {
@@ -103,9 +106,19 @@ internal object Models {
      * and are left intact; use download's repairLegacy option to replace them. */
     @Synchronized
     fun verifyInstalled(pack: Pack) {
+        verify(pack.root, listOf(vad, para, pack.language.model))
+    }
+
+    @Synchronized
+    fun detectorBytes(pack: Pack): ByteArray {
+        verify(pack.root, listOf(lid, vad))
+        return File(pack.root, lid.name).readBytes()
+    }
+
+    private fun verify(root: File, parts: List<ModelFile>) {
         var valid = true
-        for (part in listOf(vad, para, pack.language.model)) {
-            val file = File(pack.root, part.name)
+        for (part in parts) {
+            val file = File(root, part.name)
             val metadata = metadata(file)
             if (!file.isFile || file.length() == 0L) {
                 valid = false
@@ -165,9 +178,29 @@ internal object Models {
         }
     }
 
-    fun install(pack: Pack, repairLegacy: Boolean = false, progress: (Int) -> Unit = {}) = synchronized(installLock) {
+    fun enableDetection(context: Context) {
+        if (detecting.value) return
+        val app = context.applicationContext
+        detecting.value = true
+        detectorError.value = false
+        scope.launch {
+            try {
+                installParts(pack(app), listOf(lid), true) {}
+                FloatingBubble.preferences(app).edit { putBoolean(AUTO_LANGUAGE, true) }
+            } catch (_: IOException) {
+                detectorError.value = true
+            } finally {
+                detecting.value = false
+            }
+        }
+    }
+
+    fun install(pack: Pack, repairLegacy: Boolean = false, progress: (Int) -> Unit = {}) =
+        installParts(pack, listOf(vad, para, pack.language.model), repairLegacy, progress)
+
+    private fun installParts(pack: Pack, parts: List<ModelFile>, repairLegacy: Boolean, progress: (Int) -> Unit) = synchronized(installLock) {
         pack.root.mkdirs()
-        val missing = listOf(vad, para, pack.language.model).filter {
+        val missing = parts.filter {
             val file = File(pack.root, it.name)
             needsDownload(file, repairLegacy)
         }

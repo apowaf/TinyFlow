@@ -2,6 +2,8 @@
 #include <jni.h>
 #include <string.h>
 #include "tinyasr.h"
+#include "tinylid.h"
+#include <stdlib.h>
 
 #define METHOD(name) JNICALL Java_org_tinyflow_TinyAsr_##name
 #define MODEL ((tinyasr_models *)(intptr_t)handle)
@@ -14,7 +16,7 @@ static void fail(JNIEnv *env, const char *reason) {
     }
 }
 
-JNIEXPORT jlong METHOD(load)(JNIEnv *env, jobject obj, jstring asr, jstring vad, jstring para) {
+JNIEXPORT jlong METHOD(load)(JNIEnv *env, jobject obj, jstring asr, jstring vad, jstring para, jint threads) {
     char error[512] = {0};
     const char *a = (*env)->GetStringUTFChars(env, asr, NULL);
     const char *v = a ? (*env)->GetStringUTFChars(env, vad, NULL) : NULL;
@@ -28,7 +30,7 @@ JNIEXPORT jlong METHOD(load)(JNIEnv *env, jobject obj, jstring asr, jstring vad,
     if (v) (*env)->ReleaseStringUTFChars(env, vad, v);
     if (p) (*env)->ReleaseStringUTFChars(env, para, p);
     if (!model) fail(env, error);
-    else tinyasr_set_threads(model, 2);
+    else tinyasr_set_threads(model, threads);
     return (jlong)(intptr_t)model;
 }
 
@@ -77,4 +79,48 @@ JNIEXPORT void METHOD(end)(JNIEnv *env, jobject obj, jlong handle) {
 
 JNIEXPORT void METHOD(unload)(JNIEnv *env, jobject obj, jlong handle) {
     tinyasr_free(MODEL);
+}
+
+#define DETECTOR ((TinylidModel *)(intptr_t)handle)
+
+JNIEXPORT jlong METHOD(detector)(JNIEnv *env, jobject obj, jbyteArray weights, jbyteArray vad, jint threads) {
+    jbyte *w = (*env)->GetByteArrayElements(env, weights, NULL);
+    if (!w) return 0;
+    TinylidModel *lid = tinylid_load((uint8_t *)w, (*env)->GetArrayLength(env, weights));
+    (*env)->ReleaseByteArrayElements(env, weights, w, JNI_ABORT);
+    if (!lid) return 0;
+    jbyte *v = (*env)->GetByteArrayElements(env, vad, NULL);
+    int ok = v && tinylid_set_vad(lid, (uint8_t *)v, (*env)->GetArrayLength(env, vad)) == 0;
+    if (v) (*env)->ReleaseByteArrayElements(env, vad, v, JNI_ABORT);
+    if (!ok) {
+        tinylid_free(lid);
+        return 0;
+    }
+    tinylid_set_threads(lid, threads);
+    return (jlong)(intptr_t)lid;
+}
+
+JNIEXPORT jstring METHOD(detect)(JNIEnv *env, jobject obj, jlong handle, jshortArray pcm,
+                                jstring options, jfloatArray score) {
+    jsize n = (*env)->GetArrayLength(env, pcm);
+    if (n < 4000 || n > 64000 || (*env)->GetArrayLength(env, score) != 1) return NULL;
+    float *audio = malloc(n * sizeof(float));
+    if (!audio) return NULL;
+    jshort *samples = (*env)->GetShortArrayElements(env, pcm, NULL);
+    if (!samples) { free(audio); return NULL; }
+    for (int i = 0; i < n; ++i) audio[i] = samples[i] / 32768.0f;
+    (*env)->ReleaseShortArrayElements(env, pcm, samples, JNI_ABORT);
+    const char *codes = (*env)->GetStringUTFChars(env, options, NULL);
+    char language[32];
+    float probability = 0;
+    int result = codes ? tinylid_detect(DETECTOR, audio, n, codes, language, sizeof language, &probability) : 0;
+    if (codes) (*env)->ReleaseStringUTFChars(env, options, codes);
+    free(audio);
+    if (result != 1) return NULL;
+    (*env)->SetFloatArrayRegion(env, score, 0, 1, &probability);
+    return (*env)->NewStringUTF(env, language);
+}
+
+JNIEXPORT void METHOD(freeDetector)(JNIEnv *env, jobject obj, jlong handle) {
+    tinylid_free(DETECTOR);
 }

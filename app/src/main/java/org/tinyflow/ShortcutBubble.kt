@@ -12,12 +12,14 @@ internal class ShortcutBubble(
     context: Context,
     token: IBinder,
     private val onResult: (String, Boolean) -> Delivery,
-    private val onCancel: () -> Unit
+    private val onCancel: () -> Unit,
+    private val draft: ((String) -> Unit)? = null
 ) : AutoCloseable {
     private val library = DictationLibrary.get(context)
     private val engine = DictationEngine(context)
     private val sounds = InteractionSounds(context)
     private val main = Handler(Looper.getMainLooper())
+    private val typing = draft?.let { DraftPreview(main, it) }
     private var ownsHost = false
     private var closed = false
     private var copyInstead = false
@@ -34,9 +36,12 @@ internal class ShortcutBubble(
     private val session = ShortcutSession(
         limit = RecordingLimit.selected(context),
         timer = timer,
-        onProcessing = bubble::processing,
+        onProcessing = { typing?.stop(); bubble.processing() },
         onStopCapture = engine::finish,
-        onOfferRecovery = bubble::recovery,
+        onOfferRecovery = { message, label ->
+            draft?.invoke("")
+            bubble.recovery(message, label)
+        },
         onDeliver = ::deliver,
         onCancel = ::cancel,
         onAcceptSound = { sounds.play(Cue.ACCEPT) }
@@ -63,8 +68,10 @@ internal class ShortcutBubble(
         bubble.listening(true)
         sounds.play(Cue.START)
         session.begin()
+        val caption = bubble.captionListener()
+        val preview = typing?.listener(caption) ?: caption
         engine.dictateRecoverable(bubble::level, session::onResult, { cancel() },
-            bubble.captionListener(), session::onOverload)
+            preview, session::onOverload)
     }
 
     private fun deliver(text: String) {
@@ -86,6 +93,7 @@ internal class ShortcutBubble(
 
     private fun cancel() {
         if (closed) return
+        draft?.invoke("")
         sounds.play(Cue.CANCEL)
         close()
         onCancel()

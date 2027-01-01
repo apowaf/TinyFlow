@@ -69,6 +69,51 @@ class BubbleService : AccessibilityService() {
 
     private val session = Session()
     private var generation = 0L
+    private var cursor = -1
+    private var draft: BubbleDraft? = null
+    private var typing: DraftPreview? = null
+    private var settling = false
+    private var interrupted = false
+    private val unacknowledged = Runnable { loseDraft() }
+
+    private fun dropDraft() {
+        main.removeCallbacks(unacknowledged)
+        typing?.stop()
+        typing = null
+        draft = null
+        settling = false
+    }
+
+    private fun loseDraft() {
+        if (draft == null) return
+        interrupted = true
+        dropDraft()
+        toast("Live editing stopped. Check the draft before continuing.")
+    }
+
+    private fun dispatch(action: BubbleDraft.Action) {
+        val current = draft ?: return
+        if (action == BubbleDraft.Action.Wait) return
+        main.removeCallbacks(unacknowledged)
+        if (action == BubbleDraft.Action.Idle) {
+            if (settling) dropDraft()
+            return
+        }
+        if (current.target != target()) return loseDraft()
+        val box = inputMethod?.currentInputConnection ?: return loseDraft()
+        main.postDelayed(unacknowledged, 1500)
+        when (action) {
+            is BubbleDraft.Action.Select -> box.setSelection(action.start, action.end)
+            is BubbleDraft.Action.Write -> box.commitText(action.value, 1, null)
+            else -> loseDraft()
+        }
+    }
+
+    private fun settleDraft(text: String) {
+        val current = draft ?: return
+        settling = true
+        dispatch(current.request(text))
+    }
     private var pressedEditor: Target? = null
     private var bubble: FloatingBubble? = null
     private var sounds: InteractionSounds? = null
@@ -99,6 +144,15 @@ class BubbleService : AccessibilityService() {
         override fun onStartInput(attribute: EditorInfo, restarting: Boolean) {
             super.onStartInput(attribute, restarting)
             editorChanged()
+            cursor = attribute.initialSelStart.takeIf { it == attribute.initialSelEnd } ?: -1
+        }
+
+        override fun onUpdateSelection(oldSelStart: Int, oldSelEnd: Int, newSelStart: Int,
+            newSelEnd: Int, candidatesStart: Int, candidatesEnd: Int) {
+            super.onUpdateSelection(oldSelStart, oldSelEnd, newSelStart, newSelEnd, candidatesStart, candidatesEnd)
+            val composing = candidatesStart >= 0 && candidatesEnd > candidatesStart
+            cursor = if (!composing && newSelStart == newSelEnd) newSelStart else -1
+            draft?.let { dispatch(it.selection(newSelStart, newSelEnd, composing)) }
         }
 
         override fun onFinishInput() {
@@ -108,6 +162,8 @@ class BubbleService : AccessibilityService() {
     }
 
     private fun editorChanged() {
+        dropDraft()
+        cursor = -1
         generation++
         bubble?.resetTouch()
         if (session.active) cancelDictation()
@@ -221,7 +277,7 @@ class BubbleService : AccessibilityService() {
     }
 
     private fun prime() {
-        if (session.active) return
+        if (session.active || settling) return
         pressedEditor = target() ?: return
         MicService.running.value?.prime()
     }
@@ -233,6 +289,10 @@ class BubbleService : AccessibilityService() {
 
     private fun beginDictation() {
         if (session.active) return
+        if (settling) {
+            bubble?.listening(false)
+            return discardPrime()
+        }
         val mic = MicService.running.value ?: return hide()
         val current = target() ?: return hide()
         if (pressedEditor != null && pressedEditor != current) return discardPrime()
@@ -242,6 +302,17 @@ class BubbleService : AccessibilityService() {
         timedOut = false
         library.clearRecent()
         bubble?.listening(true)
+        interrupted = false
+        if (cursor >= 0 && FloatingBubble.preferences(this).getBoolean(LIVE_TYPING, true)) {
+            draft = BubbleDraft(current, cursor)
+        }
+        typing = draft?.let { currentDraft ->
+            DraftPreview(main) { words ->
+                if (draft === currentDraft && session.active && !processing) dispatch(currentDraft.request(words))
+            }
+        }
+        val caption = bubble?.captionListener()
+        val preview = typing?.listener(caption) ?: caption
         sounds?.play(Cue.START)
         main.postDelayed(timeout, 5 * 60_000L)
         mic.dictateRecoverable({ bubble?.level(it) }, { text ->
@@ -249,7 +320,9 @@ class BubbleService : AccessibilityService() {
                 partialText = text
                 bubble?.recovery("Keep partial text?", "Insert partial transcript")
             } else insert(text)
-        }, ::cancelDictation, bubble?.captionListener()) {
+        }, ::cancelDictation, preview) {
+            typing?.stop()
+            draft?.let { dispatch(it.request("")) }
             main.removeCallbacks(timeout)
             timedOut = false
             processing = true
@@ -261,6 +334,7 @@ class BubbleService : AccessibilityService() {
     private fun finishDictation() {
         partialText?.let { return insert(it) }
         if (processing || !session.active) return
+        typing?.stop()
         main.removeCallbacks(timeout)
         processing = true
         bubble?.processing()
@@ -272,6 +346,9 @@ class BubbleService : AccessibilityService() {
     private fun insert(text: String) {
         if (!processing) return
         val valid = session.confirm(target())
+        val live = draft != null || interrupted
+        if (valid) settleDraft(if (timedOut || text.isBlank()) "" else text)
+        else dropDraft()
         cancelDictation()
         when {
             !valid -> toast("Editor changed. Nothing inserted.")
@@ -284,6 +361,10 @@ class BubbleService : AccessibilityService() {
                         else "Five-minute limit reached. Private text discarded.")
                     return
                 }
+                if (live) {
+                    if (interrupted && remember) toast("Editor changed. Copy the full transcript from TinyFlow.")
+                    return
+                }
                 val connection = inputMethod?.currentInputConnection
                 if (connection == null) toast(if (remember) "Copy the transcript from TinyFlow." else "Editor unavailable.")
                 else connection.commitText(text, 1, null)
@@ -293,6 +374,8 @@ class BubbleService : AccessibilityService() {
 
     private fun cancelDictation(message: String? = null) {
         main.removeCallbacks(timeout)
+        typing?.stop()
+        if (!settling) settleDraft("")
         session.cancel()
         persistentBusy = false
         awaitingRecovery = false

@@ -6,7 +6,10 @@ import java.io.Closeable
 
 internal object TinyAsr {
     init { System.loadLibrary("tinyflow") }
-    external fun load(asr: String, vad: String, para: String): Long
+    external fun load(asr: String, vad: String, para: String, threads: Int): Long
+    external fun detector(weights: ByteArray, vad: ByteArray, threads: Int): Long
+    external fun detect(handle: Long, pcm: ShortArray, candidates: String, score: FloatArray): String?
+    external fun freeDetector(handle: Long)
     external fun start(model: Long, language: String): Long
     external fun push(session: Long, pcm: ShortArray, count: Int): ByteArray
     external fun finish(session: Long): ByteArray
@@ -14,7 +17,7 @@ internal object TinyAsr {
     external fun unload(model: Long)
 }
 
-/** Only the final, full-context words may be inserted into the editor; partial guesses stay in the bubble. */
+/** Keep the final transcript separate from the reversible draft. */
 internal class Transcript(private val captions: Boolean = true) {
     private val text = StringBuilder()
     private var partialText = ""
@@ -143,7 +146,7 @@ internal fun transcribeSegments(
 internal class Decoder(private val pack: Pack) : Closeable {
     private var model = run {
         Models.verifyInstalled(pack)
-        TinyAsr.load(pack.asr.path, pack.vad.path, pack.para.path)
+        TinyAsr.load(pack.asr.path, pack.vad.path, pack.para.path, inferenceThreads)
     }
 
     fun transcribe(next: () -> ShortArray?, cancelled: () -> Boolean,
@@ -154,7 +157,8 @@ internal class Decoder(private val pack: Pack) : Closeable {
             val transcript = Transcript(captions = onPartial != null)
             var shown = ""
             var shownCommitted = 0
-            var postedAt = 0L
+            // The editor schedules word-by-word display. Keep each distinct hypothesis
+            // so recognition bursts (including language detection) still establish stability.
             while (!cancelled()) {
                 val chunk = next() ?: break
                 val events = TinyAsr.push(session, chunk, chunk.size)
@@ -162,14 +166,10 @@ internal class Decoder(private val pack: Pack) : Closeable {
                     transcript.accept(events.decodeToString())
                     if (onPartial == null || cancelled()) continue
                     val committed = transcript.committedLength()
-                    val now = android.os.SystemClock.uptimeMillis()
                     val preview = transcript.preview()
-                    // Throttle guesses, but always flush commits and clears.
-                    if (committed == shownCommitted && (preview == shown ||
-                        (preview.isNotEmpty() && now - postedAt < 80))) continue
+                    if (committed == shownCommitted && preview == shown) continue
                     shown = preview
                     shownCommitted = committed
-                    postedAt = now
                     onPartial(preview, committed)
                 }
             }

@@ -100,10 +100,10 @@ Tools like **Wispr Flow** proved how effortless voice-first typing can feel — 
 ### Highlights
 
 - **Keep your keyboard** — Use the keyboard mic or Quick Settings to bring up floating controls when you need them.
-- **Automatic punctuation & formatting** — On-device voice activity detection (`Silero VAD`) and punctuation/capitalization (`TinyPar`) produce clean text ready to send.
+- **Automatic punctuation & formatting** — TinyASR supplies punctuation and capitalization. Silero detects speech and TinyPar formats longer transcripts into paragraphs.
 - **Persistent bubble (TinyFlow only)** — Hold to talk, tap or slide inward for hands-free mode, drag down to cancel, or snooze for 10 minutes with shake-to-wake.
 - **Deeply customizable** — Tune idle & recording colors independently (presets or any hex code), background opacity, bubble size, side gap, edge snapping, haptics, and sound cues.
-- **HeliBoard mic button** — Enable *TinyFlow Voice Input* in Android's keyboard settings and keep HeliBoard as your default. Its microphone opens TinyFlow's floating bubble. Confirm to insert at the cursor and return to HeliBoard.
+- **HeliBoard mic button** — Enable *TinyFlow Voice Input* in Android's keyboard settings and keep HeliBoard as your default. Its microphone opens TinyFlow's floating bubble. Confirm to finalize the text and return to HeliBoard.
 - **Quick Settings** — Add the TinyFlow tile and tap it to dictate with the same floating bubble. Confirm to copy the transcript, or cancel to leave the clipboard unchanged.
 
 ---
@@ -152,7 +152,7 @@ Select each language you want to use with **Change**. The two-letter switch beco
 
 Turn on **Appearance → Live captions** in either build to preview speech above the recording controls. Dimmed words are guesses and can change. Captions are off by default and disappear when you stop or cancel.
 
-**Recording limit:** Keyboard mic and Quick Settings recordings default to **5 minutes** and can be set to **5 minutes**, **15 minutes**, **30 minutes**, or **Unlimited** under **Recording limit** on Main. Switching languages does not reset the timer. When a limit is reached, microphone capture stops and TinyFlow finishes processing the audio already captured, then displays **Recording limit reached** so you can confirm or discard the transcript. Nothing is automatically inserted or copied.
+**Recording limit:** Keyboard mic and Quick Settings recordings default to **5 minutes** and can be set to **5 minutes**, **15 minutes**, **30 minutes**, or **Unlimited** under **Recording limit** on Main. Switching languages does not reset the timer. When a limit is reached, microphone capture stops and TinyFlow finishes processing the audio already captured, then displays **Recording limit reached** so you can confirm or discard the transcript. TinyFlow clears the active keyboard draft before asking for confirmation.
 
 If the phone cannot keep up, recording stops and **Keep partial text?** lets you accept or discard the portion it decoded. If the keyboard reports that insertion failed, **Copy instead?** offers to copy that text. Nothing is copied by that prompt until you confirm.
 
@@ -162,18 +162,26 @@ If the phone cannot keep up, recording stops and **Keep partial text?** lets you
 
 Open **Main → Personal dictionary → Add** to turn a phrase like `tiny flow` into `TinyFlow`. Choose all languages or a single language, and turn on **Match case** for exact capitalization. Tap an entry to edit or delete it. You can also start from **Last dictation → Add to dictionary** and trim the transcript to the phrase you want.
 
-Replacements apply to final text in each language segment. Live captions still show what the recognizer heard. Longer whole phrases win, followed by language-specific and case-sensitive entries. Replacements run once. Use **Import** and **Export** to transfer up to 500 entries between builds. Exported JSON files contain your phrases and replacements in plain text. Import keeps existing entries.
+Replacements apply to live drafts, captions and final text within each language segment. Longer whole phrases win, followed by language-specific and case-sensitive entries. Replacements run once. Use **Import** and **Export** to transfer up to 500 entries between builds. Exported JSON files contain your phrases and replacements in plain text. Import keeps existing entries.
 
 **Main → Dictation history** is off by default. Enable it to save the last 10 confirmed dictations in app-private storage on your device. Tap a card to copy, swipe to delete, or open **More** for the full text and dictionary shortcut. Entries expire after 24 hours by default. You can select one hour or seven days instead. Expired entries are removed while the app is running or next time it opens. Turning off history clears all entries. History is excluded from dictionary exports.
 
 ## Gestures & Controls
 
-In either build, tap **✓** to insert text from the keyboard mic or copy it from Quick Settings. Tap **×** to discard. The gestures below apply to **TinyFlow**'s optional persistent bubble.
+### Live dictation
+
+Under **Appearance**, both builds offer three speech settings.
+
+- **Live typing** is on by default. The voice keyboard uses Android composition. The persistent bubble in the full build waits for selection acknowledgements before revising the draft. Keep the cursor in place. Switching fields, locking the screen or an editor rejecting a change can leave draft text behind. Disable live typing for confirmation-only insertion. Editors that start with a selection or an unknown cursor position use confirmation-only insertion.
+- **Clean up speech** is on by default. It filters common fillers in English, Arabic, Azerbaijani, Czech, French, German, Italian, Polish, Portuguese, Russian, Slovak, Spanish, Turkish and Ukrainian. It also removes selected repeated function words except in Azerbaijani and Turkish. Turn it off for verbatim speech. The personal dictionary runs after cleanup.
+- **Detect language** is opt-in. It downloads a checksum-verified 3.7 MiB TinyLID model from the same pinned Telegram release. Choose two or more languages first. Detection uses short audio windows in memory and can delay previews by up to two seconds. It can miss short switches or confuse similar languages. Switching manually overrides detection for that recording. All 94 choices remain available manually.
+
+Tap **✓** to finish keyboard dictation or copy from Quick Settings. Tap **×** to clear an active draft or cancel copying. The gestures below apply to **TinyFlow**'s optional persistent bubble.
 
 | Goal | Gesture |
 | :--- | :--- |
-| **Hold to talk** | Press and hold (~170 ms), speak, and release to insert text at the cursor |
-| **Hands-free mode** | Tap the bubble once — or slide inward toward the double arrow during a hold until you feel a tick — then tap **✓** to insert or **×** to discard |
+| **Hold to talk** | Press and hold (~170 ms), speak, and release to finalize the text |
+| **Hands-free mode** | Tap the bubble once — or slide inward toward the double arrow during a hold until you feel a tick — then tap **✓** to finish or **×** to clear the draft |
 | **Cancel while holding** | Drag down to the red **×** target and release when it snaps in |
 | **Reposition bubble** | Drag right away to move anywhere on screen (auto-lifts above the keyboard on reopen and remembers its spot) |
 | **10-minute snooze** | Drop the idle bubble onto the bottom-center sleep icon — **shake your phone** or tap **Resume now** in the app to wake it early |
@@ -186,7 +194,7 @@ Both builds need microphone access for dictation and internet access for model d
 
 Keyboard dictation applies any enabled dictionary replacements without reading text around the cursor. Quick Settings copies confirmed text to the system clipboard. Marking it sensitive hides previews on supported systems, but the clipboard is shared storage.
 
-- **Zero audio retention** — Audio is captured as 16 kHz mono PCM16 in memory only, streamed through a bounded queue to TinyASR, and immediately discarded. Touching the bubble pre-primes audio so early syllables aren't clipped; dragging immediately discards that buffer before decoding.
+- **Zero audio retention** — Audio is captured as 16 kHz mono PCM16 in memory only, streamed through a bounded queue to TinyASR, and discarded when no longer needed for recognition or retries. Touching the bubble pre-primes audio so early syllables aren't clipped; dragging immediately discards that buffer before decoding.
 - **Minimal accessibility scope** — The accessibility service checks window bounds, focused editor metadata, and the active input connection strictly to position the bubble and insert text. It never requests view node trees or reads surrounding text, skips password and non-text fields, and cancels immediately if focus changes or the screen locks.
 - **Last dictation** — Even with history off, Main offers a two-minute in-memory shortcut for copying the latest transcript or adding a dictionary entry. A new dictation, dismissal or screen lock clears the shortcut. Dismissing the shortcut keeps any separately saved history. Editors requesting no personalized learning are excluded from both features.
 
@@ -201,7 +209,10 @@ TinyFlow is built on top of open-source speech recognition software and publicly
 | **TinyASR** | [dkaraush/tinyasr](https://github.com/dkaraush/tinyasr/tree/c2e03f26442ab2e4b9e14c3919a85eede2f86d84) | Lightweight Rust INT4 Zipformer ASR engine with C API | [Apache-2.0](app/src/main/assets/TinyASR-LICENSE.txt) |
 | **Language Packs (`.tzf`)** | [TelegramMessenger/TinyASR](https://huggingface.co/TelegramMessenger/TinyASR/tree/0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239/models) | 37 quantized multilingual acoustic/ASR model packs covering 94 options | [Apache-2.0](app/src/main/assets/TinyASR-LICENSE.txt) |
 | **Silero VAD (`silero_vad.onnx`)** | Bundled in [TelegramMessenger/TinyASR](https://huggingface.co/TelegramMessenger/TinyASR/tree/0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239/models) | On-device voice activity detection | [Apache-2.0](app/src/main/assets/TinyASR-LICENSE.txt) |
-| **TinyPar (`tinypar.tpar`)** | Bundled in [TelegramMessenger/TinyASR](https://huggingface.co/TelegramMessenger/TinyASR/tree/0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239/models) | Automatic punctuation, capitalization, and paragraph reflow | [Apache-2.0](app/src/main/assets/TinyASR-LICENSE.txt) |
+| **TinyPar (`tinypar.tpar`)** | Bundled in [TelegramMessenger/TinyASR](https://huggingface.co/TelegramMessenger/TinyASR/tree/0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239/models) | Paragraph reflow for longer dictations | [Apache-2.0](app/src/main/assets/TinyASR-LICENSE.txt) |
+| **TinyLID (`tinylid.bin`)** | [TelegramMessenger/TinyASR](https://huggingface.co/TelegramMessenger/TinyASR/tree/0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239/models) | Optional on-device language identification | [Apache-2.0](app/src/main/assets/TinyASR-LICENSE.txt) |
+
+Live editing, transcript cleanup and missed-speech recovery draw on [BloodASR](https://github.com/SaddexRnx/BloodASR). See the [attribution notice](app/src/main/assets/BloodASR-NOTICE.txt).
 
 - **Verified downloads:** Packs download on demand over HTTPS from the pinned Hugging Face revision. TinyFlow checks the archive size and SHA-256 before decompression, then stores a checksum of the installed file to detect later damage. If an older pack has no installed checksum, **Repair older language files** downloads verified replacements without deleting the current files first.
 - **No cloud inference:** Once a language pack is downloaded, dictation works completely offline with zero network calls.

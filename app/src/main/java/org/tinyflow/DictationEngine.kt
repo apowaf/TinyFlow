@@ -215,6 +215,8 @@ internal class DictationEngine(
         val request = Request(stream, level, result, error, overloaded)
         active = request
         val dictionary = DictationLibrary.get(appContext).matcher()
+        val clean = FloatingBubble.preferences(appContext).getBoolean(CLEAN_SPEECH, true)
+        val initial = stream.language
         inference.execute {
             if (stream.cancelled) return@execute
             try {
@@ -226,15 +228,40 @@ internal class DictationEngine(
                         Unit
                     }
                 }
-                val text = transcribeSegments(stream::take, { stream.cancelled }) { language, next ->
-                    if (decoderLanguage != language) {
-                        clearDecoder()
+                var prefix = ""
+                val text = LanguageDetector.open(appContext, initial).use { detector ->
+                    val router = detector?.let { LanguageRouter(stream::take, { stream.cancelled }, initial, it::detect) }
+                    val take = if (router == null) stream::take else router::next
+                    transcribeSegments(take, { stream.cancelled }) { language, next ->
+                        if (decoderLanguage != language) clearDecoder()
+                        val engine = decoder ?: Decoder(Models.pack(appContext, language)).also {
+                            decoder = it
+                            decoderLanguage = language
+                        }
+                        fun format(raw: String) = dictionary.apply(
+                            if (clean) SpeechText.clean(raw, language) else raw, language)
+                        val progress: ((String, Int) -> Unit)? = preview?.let { show ->
+                            { raw, count ->
+                                val draft = format(raw)
+                                // A replacement can span a provisional word boundary.
+                                val fixed = format(raw.take(count)).commonPrefixWith(draft).length
+                                show(prefix + draft, prefix.length + fixed)
+                            }
+                        }
+                        val raw = engine.transcribe(next, { stream.cancelled || router?.restarting == true }, progress)
+                        if (router?.restarting == true) {
+                            router.resumed()
+                            preview?.invoke("", 0)
+                            return@transcribeSegments ""
+                        }
+                        val result = format(raw)
+                        if (result.isNotBlank() && preview != null) {
+                            prefix += "$result "
+                            val completed = prefix.trimEnd()
+                            preview(completed, completed.length)
+                        }
+                        result
                     }
-                    val engine = decoder ?: Decoder(Models.pack(appContext, language)).also {
-                        decoder = it
-                        decoderLanguage = language
-                    }
-                    dictionary.apply(engine.transcribe(next, { stream.cancelled }, preview), language)
                 }
                 main.post { complete(request, text, stream.failure) }
             } catch (_: Exception) {

@@ -37,8 +37,9 @@ cargo install cargo-ndk --version 4.1.2 --locked
 
 ### How `compileTinyAsr` Works
 
-The Gradle task `compileTinyAsr` (automatically invoked before `preBuild`) sparse-checks out the pinned [TinyASR source](https://github.com/dkaraush/tinyasr/tree/c2e03f26442ab2e4b9e14c3919a85eede2f86d84) into the git-ignored `build/tinyasr/` directory, builds `libtinyasr.a` with `--features c-api`, and links it with `app/src/main/cpp/tinyflow.c` into `libtinyflow.so` using NDK Clang (with 16 KB page alignment).
+The Gradle task `compileTinyAsr` (automatically invoked before `preBuild`) sparse-checks out the pinned [TinyASR source](https://github.com/dkaraush/tinyasr/tree/c2e03f26442ab2e4b9e14c3919a85eede2f86d84) into the git-ignored `build/tinyasr/` directory, copies sources into `build/tinyasr-live/`, applies `app/src/main/rust/session.patch` and adds `recovery.rs`. It builds `libtinyasr.a` with `--features c-api`, and links it with `app/src/main/cpp/tinyflow.c` into `libtinyflow.so` using NDK Clang (with 16 KB page alignment).
 
+- After the first Android build, run `cargo test --manifest-path build/tinyasr-live/Cargo.toml --lib` with a host Rust toolchain to test the patched recognizer, including gaps, greedy fallback and overlapping segments.
 - The first build requires internet access to fetch the pinned TinyASR revision and Gradle/Cargo dependencies.
 - The debug APK is output to `app/build/outputs/apk/debug/app-debug.apk`.
 
@@ -83,8 +84,8 @@ For 15-, 30- and 60-minute runs, record `adb shell dumpsys meminfo org.tinyflow`
 | :--- | :--- |
 | Native JNI & ASR wrapper | `app/src/main/cpp/tinyflow.c`, `TinyAsr.kt` |
 | Model catalog & verified downloads | `Language.kt`, `Models.kt` |
-| Audio capture & inference | `DictationEngine.kt`, `MicService.kt` |
+| Audio capture & inference | `DictationEngine.kt`, `SpeechRouting.kt`, `SpeechText.kt`, `MicService.kt` |
 | Keyboard, tile and result delivery | `VoiceInputMethodService.kt`, `DictationTileService.kt`, `DictateActivity.kt`, `ShortcutBubble.kt`, `RecordingLimit.kt`, `TranscriptDelivery.kt` |
-| Accessibility overlay & session guard | `BubbleService.kt`, `Session.kt`, `ShakeDetector.kt` |
+| Accessibility overlay & session guard | `BubbleService.kt`, `BubbleDraft.kt`, `Session.kt`, `ShakeDetector.kt` |
 | Floating bubble view & gestures | `FloatingBubble.kt`, `BubbleGesture.kt`, `BubbleStyle.kt`, `InteractionSounds.kt` |
 | App UI (Jetpack Compose) | `MainActivity.kt`, `Appearance.kt`, `Guide.kt`, `LanguagePicker.kt` |

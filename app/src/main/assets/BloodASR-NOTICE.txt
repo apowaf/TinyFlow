@@ -1,0 +1,26 @@
+TinyFlow adapts speech cleanup and decoder recovery techniques from BloodASR
+(https://github.com/SaddexRnx/BloodASR, commit 0ff88a0c09c547f6d0f14ae1c81e01301e784fdc).
+The implementation has been changed for TinyFlow's Kotlin and Rust code,
+including cursor handling, language routing and limits on decoding retries.
+The Apache License 2.0 is included in TinyASR-LICENSE.txt.
+
+Original BloodASR notice follows.
+
+BloodASR
+Copyright 2026 SaddexRnx
+
+A rewrite in Blood of TinyASR (https://github.com/dkaraush/tinyasr, https://github.com/TelegramMessenger),
+which is licensed under the Apache License 2.0.
+
+The released programs contain parts of others:
+
+- TinyASR's language models, by Telegram, under the Apache License 2.0. They are changed: one language is taken
+  out of each pack, unused numbers are left out, and the rest is packed differently.
+  The models were trained mostly on YODAS v3 (https://huggingface.co/datasets/espnet/yodas3, CC BY 3.0).
+- TinyASR's model that tells languages apart (tinylid), by Telegram, under the Apache License 2.0. It is not changed:
+  models/languages.bin.
+- Silero VAD (https://github.com/snakers4/silero-vad), which finds where somebody speaks. MIT License,
+  Copyright (c) 2020-present Silero Team. Its text is in THIRD-PARTY.md.
+
+The website, the browser extension and the Android app use the typeface Onest (docs/fonts/LICENSE). The voices in the demo and the tests are from
+FLEURS (https://huggingface.co/datasets/google/fleurs, CC BY 4.0).

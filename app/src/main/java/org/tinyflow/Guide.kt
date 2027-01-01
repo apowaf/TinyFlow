@@ -22,7 +22,7 @@ internal fun Guide(prefs: SharedPreferences, tick: () -> Unit) {
             Text("On Main, download a language and allow microphone access. Your speech is processed on this device.",
                 color = colors.onSurfaceVariant)
             Text("Keyboard mic", style = MaterialTheme.typography.titleMedium)
-            Text("Enable TinyFlow Lite Voice Input in Android's keyboard settings. Keep your usual keyboard as the default. In a compatible keyboard such as HeliBoard, tap the microphone, speak, then confirm to insert your words or cancel to discard them.",
+            Text("Enable TinyFlow Lite Voice Input in Android's keyboard settings. Keep your usual keyboard as the default. In a compatible keyboard such as HeliBoard, tap the microphone, speak, then confirm to keep your words or cancel to clear the active draft. Live typing and speech cleanup are in Appearance.",
                 color = colors.onSurfaceVariant)
             Text("Change languages", style = MaterialTheme.typography.titleMedium)
             Text("Choose languages on Main with Change. While recording, tap the language code beside the waveform to switch languages. Words already spoken are kept.",
@@ -51,17 +51,19 @@ internal fun Guide(prefs: SharedPreferences, tick: () -> Unit) {
                     style = MaterialTheme.typography.titleMedium)
                 Text(when (mode) {
                     0 -> "Drag right away to move the bubble. You can leave it over the keys. Next time the keyboard opens, TinyFlow lifts it just above the keys and remembers that spot."
-                    1 -> "Tap once and speak. Tap ✓ to insert your words at the cursor or × to discard them. Drag the waveform to move the controls."
-                    else -> "Hold until the waveform appears. Speak and release to insert. To cancel, slide down to the red × and release when the bubble snaps in."
+                    1 -> "Tap once and speak. Words appear as you talk in compatible editors. Tap ✓ to finish or × to clear the active draft. Drag the waveform to move the controls."
+                    else -> "Hold until the waveform appears. Speak and release to finish. To cancel, slide down to the red × and release when the bubble snaps in."
                 }, color = colors.onSurfaceVariant)
             }
         }
         listOf(
             "Switch to hands-free" to "While holding, slide toward the double arrow until the circle fills. Release and keep talking. Tap ✓ when you finish.",
+            "Live typing" to "Keep the cursor in place. Changing editors or moving the cursor can leave a draft behind. Turn off Live typing in Appearance to insert only when finished.",
+            "Detect language" to "Choose at least two languages on Main, then turn on Detect language in Appearance. Tap the language code during recording to switch manually.",
             "Take a break" to "Drag the idle bubble to the sleep icon for a 10-minute pause. Shake your phone or tap Resume now on Main to wake it.",
             "Change languages" to "Choose languages on Main with Change. While recording hands-free, tap the code left of the waveform to switch languages. Words already spoken are kept.",
             "Recover your words" to "If an app misses your dictation, open Main and copy the last transcript within two minutes, before starting another recording.",
-            "HeliBoard mic button" to "Enable TinyFlow Voice Input in Android's keyboard settings. Keep HeliBoard as your default. Tap its microphone to dictate with the floating bubble. Confirm to insert at the cursor or cancel to return without inserting.",
+            "HeliBoard mic button" to "Enable TinyFlow Voice Input in Android's keyboard settings. Keep HeliBoard as your default. Tap its microphone to dictate with the floating bubble. Confirm to keep your words or cancel to clear the active draft.",
             "Quick Settings" to "Add the TinyFlow tile to Quick Settings. Tap it to start the floating bubble. Confirm to copy your words, then paste them anywhere."
         ).forEach { (name, detail) ->
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {

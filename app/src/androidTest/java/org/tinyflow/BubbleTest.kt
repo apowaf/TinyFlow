@@ -40,6 +40,12 @@ class BubbleTest {
         assertTrue(spoken.contains("fox", true))
         val fixture = object : DictationController {
             var callback: ((String) -> Unit)? = null
+            var preview: ((String, Int) -> Unit)? = null
+            override fun dictateRecoverable(level: (Float) -> Unit, result: (String) -> Unit,
+                error: (String) -> Unit, partial: ((String, Int) -> Unit)?, overloaded: () -> Unit) {
+                preview = partial
+                dictate(level, result, error)
+            }
             override fun dictate(level: (Float) -> Unit, result: (String) -> Unit, error: (String) -> Unit) {
                 callback = result
                 level(.6f)
@@ -47,6 +53,9 @@ class BubbleTest {
             override fun finish() { callback?.invoke(spoken) }
             override fun cancel() { callback = null }
         }
+        val prefs = FloatingBubble.preferences(context)
+        val saved = prefs.getBoolean(LIVE_TYPING, true)
+        prefs.edit().putBoolean(LIVE_TYPING, true).apply()
         val activity = inst.startActivitySync(Intent(context, MainActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         try {
@@ -76,14 +85,25 @@ class BubbleTest {
                     matches.firstOrNull { it.contentDescription == label && it.isShown }?.performClick() == true
                 }
             }
-            press("Start dictation")
+            fun startDraft() {
+                press("Start dictation")
+                inst.runOnMainSync {
+                    checkNotNull(fixture.preview).invoke("Can we go", 0)
+                    checkNotNull(fixture.preview).invoke("Can we go now", 0)
+                }
+                awaitState("No live draft") { field.text.toString() == "Before Can we go after" }
+            }
+            startDraft()
+            inst.runOnMainSync { fixture.preview?.invoke("Can we stay?", 12) }
+            awaitState("Draft was not corrected") { field.text.toString() == "Before Can we stay? after" }
             press("Cancel dictation")
-            inst.runOnMainSync { assertEquals("Before  after", field.text.toString()) }
-            press("Start dictation")
+            awaitState("Cancel did not restore the editor") { field.text.toString() == "Before  after" }
+            startDraft()
             press("Finish and insert dictation")
             awaitState("Failed to insert at cursor") { field.text.toString() == "Before $spoken after" }
         } finally {
             inst.runOnMainSync {
+                prefs.edit().putBoolean(LIVE_TYPING, saved).apply()
                 if (MicService.running.value === fixture) MicService.running.value = null
                 DictationLibrary.get(activity).clearRecent()
                 activity.finish()

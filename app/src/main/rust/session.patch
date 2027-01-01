@@ -1,0 +1,97 @@
+--- a/src/session.rs
++++ b/src/session.rs
+@@ -4,7 +4,7 @@
+ //! frozen sentence) is re-decoded with full context at every short pause and every 0.32 s of new audio (less often on a
+ //! slow device), with left context before it. Speech / silence: Silero VAD. A sentence ends when the model's
+ //! end-of-turn head says the speaker has finished (read at 0.24 s of silence, from a second pass over the turn; a "no"
+-//! again at 0.48 s), after 3 s of silence anyway, or when the re-decode writes . ? ! and the next sentence has already
++//! again at 0.48 s), confirmed at 1.2 s or forced after 3 s. A repeated . ? ! can also end it once the next sentence has
+ //! started; `finish` freezes everything (the last sentence's end: see `close_last`). The language is fixed for the
+ //! session: to change it, start another one.
+
+@@ -13,6 +13,9 @@
+ use alloc::vec::Vec;
+
+ use crate::model::Token;
++
++#[path = "recovery.rs"]
++mod recovery;
+
+ #[cfg(not(feature = "std"))]
+ use crate::compat::F64Ext;
+@@ -76,6 +79,7 @@
+     ended: bool,
+     ntok: usize,
+     dec_len: i64,
++    budget: i64,
+     last_shown: String,
+     finished: bool,
+     ev: Vec<Event>,
+@@ -128,6 +132,7 @@
+             ended: true,
+             ntok: 0,
+             dec_len: 0,
++            budget: CAP,
+             last_shown: String::new(),
+             finished: false,
+             ev: Vec::new(),
+@@ -363,11 +368,16 @@
+         // the search on this thread: other threads sleep through its small steps (fewer cycles, a few ms later);
+         // in low_cpu mode, mid-sentence live refreshes use greedy (beam 1), while sentence-end / finish use opt.beam
+         let beam = if self.opt.low_cpu && !final_pass { 1 } else { self.opt.beam };
+-        let tk = self.m.asr.full(&x, self.lang, beam, true, self.ctx_graph.as_ref());
++        let tk = recovery::decode(self, &x, &map, beam, final_pass);
+         let secs = match (t0, self.now()) {
+             (Some(a), Some(b)) => b - a,
+             _ => x.len() as f64 / SR as f64 * self.opt.decode_rtf as f64,
+         };
++        // Target a 900 ms refresh while preserving at least six seconds of context.
++        if self.dec_len >= 2 * SR && secs > 0.0 && !final_pass {
++            let fits = ((self.dec_len as f64 * 0.9 / secs) as i64).clamp(6 * SR, CAP);
++            self.budget = (3 * self.budget + fits) / 4;
++        }
+         if !self.skip_stream && x.len() >= SR as usize {
+             let rtf = secs / (x.len() as f64 / SR as f64);
+             if rtf > 0.45 {
+@@ -457,9 +467,9 @@
+             self.freeze(j + 1, cut, SR);
+             return;
+         }
+-        // no dot: when the re-decoded audio passes CAP, cut at the longest pause between words
+-        if self.dec_len > CAP && ws.len() > 1 {
+-            if let Some(j) = longest_pause(ws) {
++        // Prefer a pause in the second half of the adaptive window.
++        if self.dec_len > self.budget && ws.len() > 1 {
++            if let Some(j) = recovery::boundary(ws) {
+                 let cut = at(j);
+                 self.freeze(j + 1, cut, CTX);
+             }
+@@ -546,9 +556,9 @@
+         }
+         let voiced = self.v_on;
+         // end of utterance: the end-of-turn head at 0.24 s of silence (it was trained on 0-0.5 s of silence after the
+-        // speech), from a second pass over the turn so far (<= 30 s); ended at P > 0.5, frozen at 0.48 s of silence so
++        // speech), from a second pass over the turn so far (<= 30 s); ended at P > 0.5, frozen at 1.2 s of silence so
+         // the re-decode hears the word's end (speech before that cancels it); a "no" is asked again at 0.48 s; or
+-        // after 3 s of silence anyway (without the head: 1.6 s)
++        // after 3 s of silence anyway (without the head: 1.2 s)
+         if voiced {
+             self.spoke = true;
+             self.eou = false;
+@@ -589,11 +599,11 @@
+                         self.unfinished = !end;
+                     }
+                 }
+-                self.eou = false;
+-                if end {
+-                    self.end_sentence();
+-                }
+-            } else if q == if head { 75 } else { 40 } {
++                self.eou = end;
++            } else if q == 30 && (!head || self.eou) {
++                // Keep a hesitation open for 1.2 seconds.
++                self.end_sentence();
++            } else if q == 75 {
+                 self.end_sentence();
+             }
+             self.quiet = q - 1;

@@ -123,6 +123,13 @@ private fun Home(
     val placement = remember(context) { FloatingBubble.preferences(context) }
     var snap by remember { mutableStateOf(placement.getBoolean(FloatingBubble.SNAP, true)) }
     var captions by remember { mutableStateOf(placement.getBoolean(FloatingBubble.CAPTIONS, false)) }
+    var live by remember { mutableStateOf(placement.getBoolean(LIVE_TYPING, true)) }
+    var clean by remember { mutableStateOf(placement.getBoolean(CLEAN_SPEECH, true)) }
+    val installingDetector by Models.detecting.collectAsState()
+    val detectorError by Models.detectorError.collectAsState()
+    var auto by remember(installingDetector, detectorError) {
+        mutableStateOf(!detectorError && placement.getBoolean(AUTO_LANGUAGE, false))
+    }
     val feedback = remember(context) { InteractionSounds.preferences(context) }
     var sounds by remember { mutableStateOf(feedback.getBoolean(InteractionSounds.KEY, true)) }
     val recordingPrefs = remember(context) { RecordingLimit.preferences(context) }
@@ -198,6 +205,33 @@ private fun Home(
                                 }
                                 HorizontalDivider(Modifier.padding(horizontal = 18.dp), color = colors.background)
                             }
+                            PreferenceSwitch("Live typing", "Show drafts in compatible editors. Finish to keep them.", live) {
+                                tick()
+                                live = it
+                                placement.edit { putBoolean(LIVE_TYPING, it) }
+                            }
+                            HorizontalDivider(Modifier.padding(horizontal = 18.dp), color = colors.background)
+                            PreferenceSwitch("Clean up speech", "Remove fillers and accidental repeats in supported languages", clean) {
+                                tick()
+                                clean = it
+                                placement.edit { putBoolean(CLEAN_SPEECH, it) }
+                            }
+                            HorizontalDivider(Modifier.padding(horizontal = 18.dp), color = colors.background)
+                            PreferenceSwitch("Detect language", when {
+                                installingDetector -> "Downloading offline detector…"
+                                detectorError -> "Detector unavailable. Tap to try again."
+                                auto -> "Uses your chosen languages. Manual switches take priority."
+                                else -> "Download 3.7 MiB to detect among chosen languages. Adds up to 2 seconds."
+                            }, auto || installingDetector) {
+                                if (!installingDetector) {
+                                    tick()
+                                    if (it) Models.enableDetection(context) else {
+                                        auto = false
+                                        placement.edit { putBoolean(AUTO_LANGUAGE, false) }
+                                    }
+                                }
+                            }
+                            HorizontalDivider(Modifier.padding(horizontal = 18.dp), color = colors.background)
                             PreferenceSwitch("Live captions", "Show words on screen while you speak", captions) {
                                 tick()
                                 captions = it
@@ -459,7 +493,7 @@ private fun Home(
     if (consent) AlertDialog(
         onDismissRequest = { consent = false },
         title = { Text("Allow accessibility access?") },
-        text = { Text("Accessibility is only needed for the persistent bubble, not the keyboard mic or Quick Settings. Android gives accessibility services broad access to screen content. TinyFlow checks the focused app, input type and keyboard visibility to show the bubble and insert your dictation. It skips password fields and does not read surrounding text.\n\nIn Accessibility settings, select TinyFlow and turn on the service. If Android says “Not working”, switch the service off and back on. Return here to enable the bubble.") },
+        text = { Text("Accessibility is only needed for the persistent bubble, not the keyboard mic or Quick Settings. Android gives accessibility services broad access to screen content. TinyFlow checks the focused app, input type and keyboard visibility and cursor positions to show the bubble and revise your dictated text while you speak. It skips password fields and does not read surrounding text.\n\nIn Accessibility settings, select TinyFlow and turn on the service. If Android says “Not working”, switch the service off and back on. Return here to enable the bubble.") },
         confirmButton = { TextButton(onClick = { consent = false; openAccessibility() }) { Text("Agree and continue") } },
         dismissButton = { TextButton(onClick = { consent = false }) { Text("Cancel") } }
     )

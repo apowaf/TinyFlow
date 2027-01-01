@@ -25,6 +25,25 @@ class VoiceInputMethodService : InputMethodService() {
     private var generation = 0L
     private var field: VoiceField? = null
     private var connection: InputConnection? = null
+    private var composing = ""
+    private var anchor = -1
+    private var moved = false
+
+    override fun onUpdateSelection(oldSelStart: Int, oldSelEnd: Int, newSelStart: Int,
+        newSelEnd: Int, candidatesStart: Int, candidatesEnd: Int) {
+        super.onUpdateSelection(oldSelStart, oldSelEnd, newSelStart, newSelEnd, candidatesStart, candidatesEnd)
+        if (anchor < 0 || moved || connection !== currentInputConnection) return
+        // Some editors combine successive composition notifications.
+        val expected = if (composing.isEmpty()) newSelStart == anchor
+            else candidatesStart == anchor && candidatesEnd == newSelStart
+        if (newSelStart != newSelEnd || !expected) {
+            moved = true
+            composing = ""
+            if (unlocked() && isEligible(currentInputEditorInfo?.inputType ?: 0)) {
+                connection?.finishComposingText()
+            }
+        }
+    }
 
     private fun unlocked() = !getSystemService(KeyguardManager::class.java).isKeyguardLocked
 
@@ -45,6 +64,7 @@ class VoiceInputMethodService : InputMethodService() {
             // fields need the original connection because they have no stable ID.
             if (restarting && next != null && unlocked() && isEligible(info.inputType) &&
                 field?.matchesRestart(info.field(), next === connection) == true) {
+                if (composing.isNotEmpty() && next !== connection) moved = true
                 connection = next
                 return
             }
@@ -65,13 +85,30 @@ class VoiceInputMethodService : InputMethodService() {
             }
             field = info.field()
             connection = editor
+            moved = false
+            anchor = if (info.initialSelStart == info.initialSelEnd &&
+                FloatingBubble.preferences(this).getBoolean(LIVE_TYPING, true)) info.initialSelStart else -1
+            fun eligible(): Boolean {
+                val current = currentInputEditorInfo
+                val same = id == generation && connection != null && connection === currentInputConnection &&
+                    field == current?.field()
+                return canCommitVoice(same, !unlocked(), current?.inputType)
+            }
+            val update: ((String) -> Unit)? = if (anchor < 0) null else { text ->
+                if (anchor >= 0 && !moved && eligible() && text != composing) {
+                    if (connection?.setComposingText(text, 1) == true) composing = text
+                    else if (composing.isEmpty()) anchor = -1 else moved = true
+                }
+            }
             val session = ShortcutBubble(this, token, { text, copyInstead ->
                 val current = currentInputEditorInfo
                 val destination = connection
-                val same = id == generation && destination != null && destination === currentInputConnection &&
-                    field == current?.field()
-                val result = deliverVoice(canCommitVoice(same, !unlocked(), current?.inputType), copyInstead,
-                    insert = { destination?.commitText(text, 1) == true },
+                val result = deliverVoice(eligible(), copyInstead,
+                    insert = {
+                        val done = !moved && destination?.commitText(text, 1) == true
+                        if (done) composing = ""
+                        done
+                    },
                     copy = { copySensitiveText(text) })
                 if (result == Delivery.DONE && current != null &&
                     allowsHistory(info.imeOptions) && allowsHistory(current.imeOptions)) {
@@ -79,7 +116,7 @@ class VoiceInputMethodService : InputMethodService() {
                 }
                 if (result == Delivery.DONE && id == generation) switchBack()
                 result
-            }, ::switchBack)
+            }, ::switchBack, update)
             bubble = session
             session.start()
         }
@@ -87,6 +124,8 @@ class VoiceInputMethodService : InputMethodService() {
 
     private fun stop() {
         generation++
+        anchor = -1
+        composing = ""
         field = null
         connection = null
         bubble?.close()

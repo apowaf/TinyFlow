@@ -56,6 +56,8 @@ dependencies {
 
 val revision = "c2e03f26442ab2e4b9e14c3919a85eede2f86d84"
 val upstream = rootProject.file("build/tinyasr")
+val liveSources = file("src/main/rust")
+val patchedAsr = rootProject.file("build/tinyasr-live")
 val glue = file("src/main/cpp/tinyflow.c")
 val library = layout.buildDirectory.file("generated/tinyasr/arm64-v8a/libtinyflow.so")
 val local = Properties().apply {
@@ -74,12 +76,14 @@ val clang = ndk.resolve("toolchains/llvm/prebuilt/$host/bin/" + if (windows) "cl
 val compileTinyAsr by tasks.registering {
     inputs.property("revision", revision)
     inputs.file(glue)
+    inputs.dir(liveSources)
     inputs.file(ndk.resolve("source.properties"))
     outputs.file(library)
     doLast {
         upstream.mkdirs()
+        var working = upstream
         fun run(vararg command: String) {
-            val process = ProcessBuilder(*command).directory(upstream).inheritIO()
+            val process = ProcessBuilder(*command).directory(working).inheritIO()
             process.environment()["ANDROID_NDK_HOME"] = ndk.absolutePath
             local.getProperty("cargo.ndk.dir")?.let { tools ->
                 process.environment()["PATH"] = tools + File.pathSeparator + System.getenv("PATH")
@@ -97,6 +101,20 @@ val compileTinyAsr by tasks.registering {
             run("git", "checkout", "--detach", revision)
         }
         run("git", "diff", "--exit-code", "HEAD", "--", "src", "include", "Cargo.toml")
+        // Keep the pinned checkout pristine. Only the derived copy gets the live decoder patch.
+        for (dir in listOf("src", "include")) {
+            project.sync {
+                from(upstream.resolve(dir))
+                into(patchedAsr.resolve(dir))
+            }
+        }
+        for (name in listOf("Cargo.toml", "LICENSE", "README.md")) {
+            upstream.resolve(name).copyTo(patchedAsr.resolve(name), overwrite = true)
+        }
+        working = patchedAsr
+        if (!working.resolve(".git").exists()) run("git", "init", "-q")
+        run("git", "apply", "--ignore-space-change", liveSources.resolve("session.patch").absolutePath)
+        liveSources.resolve("recovery.rs").copyTo(working.resolve("src/recovery.rs"), overwrite = true)
         run("cargo", "ndk", "-t", "arm64-v8a", "--platform", "33", "build",
             "--release", "--lib", "--features", "c-api")
         val output = library.get().asFile
