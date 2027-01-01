@@ -7,6 +7,41 @@ import org.tinyflow.BubbleDraft.Action.*
 import org.tinyflow.Language.*
 
 class LiveDictationTest {
+    @Test fun recoveryAndPunctuationPrecedePersonalShortcuts() {
+        val segment = SegmentText(EN, true, PhraseMatcher(listOf(
+            Replacement("tiny", "premature expansion"),
+            Replacement("tiny flow", "TinyFlow"),
+            Replacement("TinyFlow", "second pass"),
+            Replacement("um", "filler")
+        )))
+        assertEquals("Tiny" to 4, segment.preview("Um, tiny", 8))
+        assertEquals("Tiny flower" to 4, segment.preview("Um, tiny flower", 8))
+        assertEquals("Tiny flow?" to 10, segment.preview("Um, tiny flow?", 14))
+        assertEquals("TinyFlow?", segment.finish("Um, tiny flow?"))
+    }
+
+    @Test fun languageCorrectionUsesOnlyTheFinalLanguagesDictionary() {
+        val rules = PhraseMatcher(listOf(
+            Replacement("chat", "conversation", EN),
+            Replacement("chat", "félin", FR)
+        ))
+        assertEquals("chat" to 4, SegmentText(EN, false, rules).preview("chat", 4))
+        val corrected = SegmentText(FR, false, rules)
+        assertEquals("chat!" to 4, corrected.preview("chat!", 4))
+        assertEquals("félin!", corrected.finish("chat!"))
+    }
+
+    @Test fun dictionaryExpansionReplacesOnlyTheAcknowledgedDraft() {
+        val segment = SegmentText(EN, true, PhraseMatcher(listOf(Replacement("tiny flow", "TinyFlow"))))
+        val editor = draft()
+        val (words, _) = segment.preview("Try tiny flow", 13)
+        assertEquals(Write("Try tiny flow"), editor.request(words))
+        assertEquals(Wait, editor.request(segment.finish("Try tiny flow?")))
+        assertEquals(Select(8, 17), editor.cursor(17))
+        assertEquals(Write("TinyFlow?"), editor.selection(8, 17, false))
+        assertEquals(Idle, editor.cursor(17))
+    }
+
     private fun draft() = BubbleDraft(Target(1, 7, "editor"), 4)
     private fun BubbleDraft.cursor(at: Int) = selection(at, at, false)
 

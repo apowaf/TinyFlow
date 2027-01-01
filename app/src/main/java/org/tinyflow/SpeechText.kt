@@ -5,6 +5,30 @@ import android.os.Handler
 import java.text.BreakIterator
 import java.util.Locale
 
+/** Only finalized segments may expand a personal shortcut. A draft can still
+ * change language, gain punctuation or turn into a longer dictionary phrase. */
+internal class SegmentText(
+    private val language: Language,
+    private val clean: Boolean,
+    private val dictionary: PhraseMatcher
+) {
+    private fun speech(raw: String) = if (clean) SpeechText.clean(raw, language) else raw
+
+    fun preview(raw: String, committed: Int): Pair<String, Int> {
+        if (!clean) return raw to committed
+        val draft = speech(raw)
+        // Cleanup can join a repetition across the committed/provisional boundary.
+        val fixed = when (committed) {
+            0 -> 0
+            raw.length -> draft.length
+            else -> speech(raw.take(committed)).commonPrefixWith(draft).length
+        }
+        return draft to fixed
+    }
+
+    fun finish(raw: String) = dictionary.apply(speech(raw), language)
+}
+
 /** Conservative, language-specific disfluencies. Unlisted languages and punctuation pass through. */
 internal object SpeechText {
     private class Rules(fillers: String, repeats: String = "") {

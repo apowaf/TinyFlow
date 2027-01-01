@@ -162,7 +162,7 @@ If the phone cannot keep up, recording stops and **Keep partial text?** lets you
 
 Open **Main → Personal dictionary → Add** to turn a phrase like `tiny flow` into `TinyFlow`. Choose all languages or a single language, and turn on **Match case** for exact capitalization. Tap an entry to edit or delete it. You can also start from **Last dictation → Add to dictionary** and trim the transcript to the phrase you want.
 
-Replacements apply to live drafts, captions and final text within each language segment. Longer whole phrases win, followed by language-specific and case-sensitive entries. Replacements run once. Use **Import** and **Export** to transfer up to 500 entries between builds. Exported JSON files contain your phrases and replacements in plain text. Import keeps existing entries.
+Live drafts and captions follow the recognizer while you speak. After speech cleanup, the dictionary applies replacements once per finalized language segment. Longer whole phrases win, followed by language-specific and case-sensitive entries. Use **Import** and **Export** to transfer up to 500 entries between builds. Exported JSON files contain your phrases and replacements in plain text. Import keeps existing entries.
 
 **Main → Dictation history** is off by default. Enable it to save the last 10 confirmed dictations in app-private storage on your device. Tap a card to copy, swipe to delete, or open **More** for the full text and dictionary shortcut. Entries expire after 24 hours by default. You can select one hour or seven days instead. Expired entries are removed while the app is running or next time it opens. Turning off history clears all entries. History is excluded from dictionary exports.
 

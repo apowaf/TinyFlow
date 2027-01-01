@@ -238,13 +238,10 @@ internal class DictationEngine(
                             decoder = it
                             decoderLanguage = language
                         }
-                        fun format(raw: String) = dictionary.apply(
-                            if (clean) SpeechText.clean(raw, language) else raw, language)
+                        val segment = SegmentText(language, clean, dictionary)
                         val progress: ((String, Int) -> Unit)? = preview?.let { show ->
                             { raw, count ->
-                                val draft = format(raw)
-                                // A replacement can span a provisional word boundary.
-                                val fixed = format(raw.take(count)).commonPrefixWith(draft).length
+                                val (draft, fixed) = segment.preview(raw, count)
                                 show(prefix + draft, prefix.length + fixed)
                             }
                         }
@@ -254,7 +251,7 @@ internal class DictationEngine(
                             preview?.invoke("", 0)
                             return@transcribeSegments ""
                         }
-                        val result = format(raw)
+                        val result = segment.finish(raw)
                         if (result.isNotBlank() && preview != null) {
                             prefix += "$result "
                             val completed = prefix.trimEnd()
