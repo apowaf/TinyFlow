@@ -53,6 +53,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        DictationLibrary.get(this).refresh()
         mic = checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
         voiceIme = getSystemService(android.view.inputmethod.InputMethodManager::class.java)
             .enabledInputMethodList.any {
@@ -136,7 +137,10 @@ private fun Home(
     val pack = Models.pack(context, language)
     val download by Models.download.collectAsState()
     val modelRevision by Models.invalidation.collectAsState()
-    val recent by BubbleService.recent.collectAsState()
+    val library = remember(context) { DictationLibrary.get(context) }
+    val recent by library.recent.collectAsState()
+    var section by rememberSaveable { mutableStateOf<LibrarySection?>(null) }
+    var suggestion by remember { mutableStateOf<String?>(null) }
     val until by BubbleService.snoozeUntil.collectAsState()
     val snoozed = enabled && until != 0L
     var minutes by remember(until) { mutableIntStateOf(10) }
@@ -159,7 +163,13 @@ private fun Home(
             Modifier.safeDrawingPadding().imePadding().wrapContentWidth().widthIn(max = 560.dp)
                 .fillMaxWidth().padding(horizontal = 18.dp)
         ) {
+            val scroll = rememberScrollState()
             Spacer(Modifier.height(18.dp))
+            section?.let { current ->
+                LibraryScreen(current, library, tick, suggestion, { suggestion = null },
+                    back = { section = null; suggestion = null })
+                return@Column
+            }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(painterResource(R.drawable.ic_wave), null, Modifier.size(30.dp))
                 Spacer(Modifier.width(9.dp))
@@ -172,7 +182,6 @@ private fun Home(
             Spacer(Modifier.height(16.dp))
             Segment(listOf("Main", "Appearance", "Guide"), page) { page = it; tick() }
             Spacer(Modifier.height(12.dp))
-            val scroll = rememberScrollState()
             if (page == 2) {
                 Guide(placement, tick)
                 return@Column
@@ -297,6 +306,27 @@ private fun Home(
                         OutlinedButton(onClick = { tick(); limitPicker = true }) { Text("Change") }
                     }
                 }
+                Spacer(Modifier.height(12.dp))
+                LibraryLinks(library) { tick(); section = it }
+                recent?.let { item ->
+                    Spacer(Modifier.height(12.dp))
+                    Surface(shape = RoundedCornerShape(22.dp)) {
+                        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text("Last dictation", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                                TextButton(onClick = { tick(); copy(item.text) }) { Text("Copy") }
+                                TextButton(onClick = { tick(); library.clearRecent() }) { Text("Dismiss") }
+                            }
+                            Text("Available for two minutes.", color = colors.onSurfaceVariant,
+                                style = MaterialTheme.typography.bodySmall)
+                            TextButton(onClick = {
+                                tick()
+                                suggestion = item.text
+                                section = LibrarySection.DICTIONARY
+                            }) { Text("Add to dictionary") }
+                        }
+                    }
+                }
                 Spacer(Modifier.height(22.dp))
                 if (BuildConfig.LITE_BUILD) {
                     if (!keyboardReady) {
@@ -381,15 +411,6 @@ private fun Home(
                         }
                     }
                     Spacer(Modifier.height(16.dp))
-                    recent?.let { text ->
-                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                            Text("Last dictation", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
-                            TextButton(onClick = { tick(); copy(text) }) { Text("Copy") }
-                            TextButton(onClick = { tick(); BubbleService.clearRecent() }) { Text("Dismiss") }
-                        }
-                        Text("Available for two minutes if an app missed your text.", color = colors.onSurfaceVariant,
-                            style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(bottom = 12.dp))
-                    }
                 }
                 HorizontalDivider(color = colors.onSurfaceVariant.copy(alpha = .16f))
                 Spacer(Modifier.height(16.dp))
@@ -455,7 +476,7 @@ private fun DictationField(draft: String, onDraftChange: (String) -> Unit, tick:
 }
 
 @Composable
-private fun PreferenceSwitch(title: String, detail: String, value: Boolean, change: (Boolean) -> Unit) {
+internal fun PreferenceSwitch(title: String, detail: String, value: Boolean, change: (Boolean) -> Unit) {
     Row(Modifier.fillMaxWidth().toggleable(value, role = Role.Switch, onValueChange = change)
         .padding(horizontal = 18.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f).padding(end = 12.dp)) {

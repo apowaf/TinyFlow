@@ -214,6 +214,7 @@ internal class DictationEngine(
         main.removeCallbacks(expirePrime)
         val request = Request(stream, level, result, error, overloaded)
         active = request
+        val dictionary = DictationLibrary.get(appContext).matcher()
         inference.execute {
             if (stream.cancelled) return@execute
             try {
@@ -233,7 +234,7 @@ internal class DictationEngine(
                         decoder = it
                         decoderLanguage = language
                     }
-                    engine.transcribe(next, { stream.cancelled }, preview)
+                    dictionary.apply(engine.transcribe(next, { stream.cancelled }, preview), language)
                 }
                 main.post { complete(request, text, stream.failure) }
             } catch (_: Exception) {

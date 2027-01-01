@@ -85,7 +85,7 @@ class BubbleTest {
         } finally {
             inst.runOnMainSync {
                 if (MicService.running.value === fixture) MicService.running.value = null
-                BubbleService.clearRecent()
+                DictationLibrary.get(activity).clearRecent()
                 activity.finish()
             }
         }

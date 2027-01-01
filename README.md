@@ -132,6 +132,7 @@ If you previously installed the **Smaller** build (`org.tinyflow`), you will nee
 | Unlimited recording option | Yes | Yes |
 | Try dictation without accessibility | Yes | Yes |
 | Transcript recovery | Yes | Yes |
+| Personal dictionary and optional dictation history | Yes | Yes |
 | Persistent floating bubble | Optional | No |
 | Hold-to-record | Yes | No |
 | Snooze and shake-to-wake | Yes | No |
@@ -157,6 +158,14 @@ If the phone cannot keep up, recording stops and **Keep partial text?** lets you
 
 ---
 
+## Personal dictionary and dictation history
+
+Open **Main → Personal dictionary → Add** to turn a phrase like `tiny flow` into `TinyFlow`. Choose all languages or a single language, and turn on **Match case** for exact capitalization. Tap an entry to edit or delete it. You can also start from **Last dictation → Add to dictionary** and trim the transcript to the phrase you want.
+
+Replacements apply to final text in each language segment. Live captions still show what the recognizer heard. Longer whole phrases win, followed by language-specific and case-sensitive entries. Replacements run once. Use **Import** and **Export** to transfer up to 500 entries between builds. Exported JSON files contain your phrases and replacements in plain text. Import keeps existing entries.
+
+**Main → Dictation history** is off by default. Enable it to save the last 10 confirmed dictations in app-private storage on your device. Tap a card to copy, swipe to delete, or open **More** for the full text and dictionary shortcut. Entries expire after 24 hours by default. You can select one hour or seven days instead. Expired entries are removed while the app is running or next time it opens. Turning off history clears all entries. History is excluded from dictionary exports.
+
 ## Gestures & Controls
 
 In either build, tap **✓** to insert text from the keyboard mic or copy it from Quick Settings. Tap **×** to discard. The gestures below apply to **TinyFlow**'s optional persistent bubble.
@@ -175,11 +184,11 @@ In either build, tap **✓** to insert text from the keyboard mic or copy it fro
 
 Both builds need microphone access for dictation and internet access for model downloads. **TinyFlow Lite** does not monitor which text fields are focused through Android accessibility. Neither build accepts speech recognition requests from other apps.
 
-Keyboard dictation inserts the transcript as-is without reading text around the cursor. Quick Settings copies confirmed text to the system clipboard; marking it sensitive hides previews on supported systems but does not make it private storage.
+Keyboard dictation applies any enabled dictionary replacements without reading text around the cursor. Quick Settings copies confirmed text to the system clipboard. Marking it sensitive hides previews on supported systems, but the clipboard is shared storage.
 
 - **Zero audio retention** — Audio is captured as 16 kHz mono PCM16 in memory only, streamed through a bounded queue to TinyASR, and immediately discarded. Touching the bubble pre-primes audio so early syllables aren't clipped; dragging immediately discards that buffer before decoding.
 - **Minimal accessibility scope** — The accessibility service checks window bounds, focused editor metadata, and the active input connection strictly to position the bubble and insert text. It never requests view node trees or reads surrounding text, skips password and non-text fields, and cancels immediately if focus changes or the screen locks.
-- **Fallback copy** — If a custom editor ignores `commitText`, the last transcript is kept in memory for up to 2 minutes under **Last dictation** on Main (cleared on the next dictation, dismissal, screen lock, or disconnect). Copying marks the clipboard entry as sensitive.
+- **Last dictation** — Even with history off, Main offers a two-minute in-memory shortcut for copying the latest transcript or adding a dictionary entry. A new dictation, dismissal or screen lock clears the shortcut. Dismissing the shortcut keeps any separately saved history. Editors requesting no personalized learning are excluded from both features.
 
 ---
 

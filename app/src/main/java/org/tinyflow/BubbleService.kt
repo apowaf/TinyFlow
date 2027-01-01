@@ -27,16 +27,9 @@ class BubbleService : AccessibilityService() {
         // Keep shortcut launches out until processing and any recovery prompt are done.
         internal var persistentBusy = false
             private set
-        // Some custom editors ignore commitText, which has no success return value.
-        val recent = MutableStateFlow<String?>(null)
-        private val expiry = Handler(Looper.getMainLooper())
-        private val forget = Runnable { recent.value = null }
-        fun clearRecent() {
-            expiry.removeCallbacks(forget)
-            recent.value = null
-        }
     }
 
+    private val library by lazy { DictationLibrary.get(this) }
     private val main = Handler(Looper.getMainLooper())
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val sensors by lazy { getSystemService(SensorManager::class.java) }
@@ -96,7 +89,7 @@ class BubbleService : AccessibilityService() {
     private val screen = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             if (intent.action == Intent.ACTION_SCREEN_OFF) {
-                clearRecent()
+                library.clearRecent()
                 hide()
             } else schedule()
         }
@@ -247,7 +240,7 @@ class BubbleService : AccessibilityService() {
         session.start(current)
         persistentBusy = true
         timedOut = false
-        clearRecent()
+        library.clearRecent()
         bubble?.listening(true)
         sounds?.play(Cue.START)
         main.postDelayed(timeout, 5 * 60_000L)
@@ -284,14 +277,15 @@ class BubbleService : AccessibilityService() {
             !valid -> toast("Editor changed. Nothing inserted.")
             text.isBlank() -> toast("No speech detected. Try again.")
             else -> {
-                recent.value = text
-                expiry.postDelayed(forget, 120_000)
+                val remember = inputMethod?.currentInputEditorInfo?.let { allowsHistory(it.imeOptions) } == true
+                if (remember) library.rememberText(text, confirmed = !timedOut)
                 if (timedOut) {
-                    toast("Five-minute limit reached. Copy your text from TinyFlow within two minutes.")
+                    toast(if (remember) "Five-minute limit reached. Copy your text from TinyFlow within two minutes."
+                        else "Five-minute limit reached. Private text discarded.")
                     return
                 }
                 val connection = inputMethod?.currentInputConnection
-                if (connection == null) toast("Copy the transcript from TinyFlow.")
+                if (connection == null) toast(if (remember) "Copy the transcript from TinyFlow." else "Editor unavailable.")
                 else connection.commitText(text, 1, null)
             }
         }
@@ -334,7 +328,7 @@ class BubbleService : AccessibilityService() {
         connected.value = false
         resumeBubble()
         changeSnooze(0L)
-        clearRecent()
+        library.clearRecent()
         hide()
         if (scheduled) choreographer.removeFrameCallback(refresh)
         scheduled = false

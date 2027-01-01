@@ -78,6 +78,7 @@ class TileDictateActivity : ComponentActivity() {
         if (finished || !resumed || text.isBlank() ||
             getSystemService(KeyguardManager::class.java).isKeyguardLocked) return Delivery.INVALID
         if (!copySensitiveText(text)) return Delivery.RETRY_COPY
+        DictationLibrary.get(this).rememberText(text)
         finished = true
         closeBubble()
         finish()

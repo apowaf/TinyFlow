@@ -14,6 +14,7 @@ internal class ShortcutBubble(
     private val onResult: (String, Boolean) -> Delivery,
     private val onCancel: () -> Unit
 ) : AutoCloseable {
+    private val library = DictationLibrary.get(context)
     private val engine = DictationEngine(context)
     private val sounds = InteractionSounds(context)
     private val main = Handler(Looper.getMainLooper())
@@ -58,7 +59,7 @@ internal class ShortcutBubble(
 
     private fun record() {
         if (closed) return
-        BubbleService.clearRecent()
+        library.clearRecent()
         bubble.listening(true)
         sounds.play(Cue.START)
         session.begin()

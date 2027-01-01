@@ -73,6 +73,10 @@ class VoiceInputMethodService : InputMethodService() {
                 val result = deliverVoice(canCommitVoice(same, !unlocked(), current?.inputType), copyInstead,
                     insert = { destination?.commitText(text, 1) == true },
                     copy = { copySensitiveText(text) })
+                if (result == Delivery.DONE && current != null &&
+                    allowsHistory(info.imeOptions) && allowsHistory(current.imeOptions)) {
+                    DictationLibrary.get(this).rememberText(text)
+                }
                 if (result == Delivery.DONE && id == generation) switchBack()
                 result
             }, ::switchBack)
