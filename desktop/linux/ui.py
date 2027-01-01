@@ -15,19 +15,36 @@ from gi.repository import Gdk, GdkPixbuf, GLib, Gtk, Pango
 
 CSS = b'''
 window { background: #101110; color: #f6f6f1; }
+headerbar { background: #101110; color: #f6f6f1; border: none; box-shadow: none; }
 window.bubble-window { background: transparent; }
-.root { padding: 24px; background: #101110; }
-.title { font-size: 24px; font-weight: 800; letter-spacing: -0.6px; }
-.subtitle, .muted { color: #bcbeb6; font-size: 12px; }
+.root { padding: 18px 24px 24px; background: #101110; }
+.center-heading { padding: 24px 24px 0; background: #101110; border: none; box-shadow: none; }
+.center-title { font-size: 24px; font-weight: 800; letter-spacing: -0.6px; }
+.muted { color: #bcbeb6; font-size: 12px; }
 .section { font-weight: 700; font-size: 14px; }
 .card { background: #242522; border-radius: 16px; padding: 14px; }
-.row { padding: 8px 0; }
+.row { padding: 2px 0; }
 button { background: #343630; color: #f6f6f1; border: 0; border-radius: 10px; box-shadow: none; text-shadow: none; padding: 7px 12px; font-weight: 700; }
 button:hover { background: #45483e; }
 button.accent { background: #dafa87; color: #1a1b19; }
 button.accent:hover { background: #e5ffab; }
 button.flat { background: transparent; color: #bcbeb6; }
 button.flat:hover { background: #343630; color: #fff; }
+button.exit { background: #c8323e; color: #fff; min-height: 30px; padding: 0 13px; border-radius: 15px; font-size: 13px; }
+button.exit:hover { background: #da3945; }
+button.exit:active { background: #a82430; }
+button.exit.dismiss { min-width: 30px; padding: 0; font-size: 18px; }
+button.language-row { background: transparent; padding: 5px 8px; font-weight: normal; }
+button.language-row:hover { background: #343630; }
+.active-badge { background: #39452b; color: #dafa87; border-radius: 12px; padding: 3px 10px; font-size: 12px; font-weight: 700; }
+button.trash { padding: 6px 9px; }
+button.trash:hover { color: #ffaaa2; }
+button.timer { border-radius: 999px; padding: 5px 16px; }
+popover.choices { background: #2c2e28; border: 1px solid #42443e; border-radius: 18px; padding: 5px; }
+.choices list, .choices viewport { background: transparent; }
+.choices row { color: #f6f6f1; border-radius: 16px; padding: 6px 12px; min-height: 20px; }
+.choices row:hover, .choices row:focus { background: #45483e; }
+.choices row:selected { background: #39452b; color: #dafa87; }
 .shortcut { background: #343630; color: #f6f6f1; border-radius: 7px; padding: 5px 9px; font-weight: 700; }
 switch { background: #42443e; border: 0; box-shadow: none; }
 switch:checked { background: #dafa87; }
@@ -41,6 +58,7 @@ progressbar progress { background: #dafa87; border-radius: 5px; min-height: 4px;
 .pill button.language { background: transparent; color: #f6f6f1; font-size: 13px; }
 .pill button:disabled { opacity: .5; }
 .pill.recovery button { padding: 0 12px; }
+.pill.recovery button.confirm { padding: 0 24px; }
 .caption { background: #1a1b19; border: 1px solid #42443e; border-radius: 14px; padding: 8px 12px; }
 '''
 
@@ -58,6 +76,66 @@ def _button(text, callback, style=None):
         button.get_style_context().add_class(style)
     button.connect('clicked', lambda *_: callback())
     return button
+
+
+class _Picker(Gtk.MenuButton):
+    """Keep the menu short even when the language catalog grows."""
+    def __init__(self, changed=None):
+        super().__init__()
+        self.changed = changed
+        self.value = None
+        self.label = _label('')
+        self.label.set_ellipsize(Pango.EllipsizeMode.END)
+        box = Gtk.Box(spacing=10)
+        box.pack_start(self.label, True, True, 0)
+        box.pack_end(Gtk.Image.new_from_icon_name('pan-down-symbolic', Gtk.IconSize.MENU), False, False, 0)
+        self.add(box)
+        self.menu = Gtk.Popover.new(self)
+        self.menu.get_style_context().add_class('choices')
+        self.set_popover(self.menu)
+        self.options = Gtk.ListBox()
+        self.options.connect('row-activated', self._choose)
+        scroll = Gtk.ScrolledWindow()
+        scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        scroll.set_max_content_height(160)
+        scroll.set_propagate_natural_height(True)
+        scroll.add(self.options)
+        self.menu.add(scroll)
+        scroll.show_all()
+        self.menu.connect('map', lambda *_: GLib.idle_add(self._focus_selected))
+
+    def _focus_selected(self):
+        if self.menu.get_mapped() and self.value is not None:
+            # Arrow navigation followed by Escape must not commit a new choice.
+            row = self.options.get_row_at_index(self.keys.index(self.value))
+            self.options.select_row(row)
+            row.grab_focus()
+            bounds = row.get_allocation()
+            self.options.get_adjustment().clamp_page(bounds.y, bounds.y + bounds.height)
+        return False
+
+    def set_choices(self, choices, preferred):
+        for row in self.options.get_children():
+            row.destroy()
+        self.choices = choices
+        self.keys = list(choices)
+        for name in choices.values():
+            self.options.add(_label(name))
+        self.options.show_all()
+        self.set_sensitive(bool(choices))
+        self.select(preferred if preferred in choices else next(iter(choices), None))
+
+    def select(self, key):
+        self.value = key
+        name = self.choices.get(key, 'No languages available')
+        self.label.set_text(name)
+        self.get_accessible().set_name(name)
+
+    def _choose(self, _, row):
+        self.select(self.keys[row.get_index()])
+        self.menu.popdown()
+        if self.changed:
+            self.changed(self.value)
 
 
 class UI:
@@ -103,7 +181,7 @@ class UI:
         self._ensure_style()
         self.window = Gtk.Window(title='TinyFlow')
         self.window.set_icon_from_file(str(Path(__file__).with_name('tinyflow.svg')))
-        self.window.set_default_size(390, 590)
+        self.window.set_default_size(390, -1)
         self.window.set_resizable(False)
         self.window.connect('delete-event', self._close)
         self.window.connect('hide', self._hidden)
@@ -115,11 +193,17 @@ class UI:
             str(Path(__file__).with_name('tinyflow.svg')), 40, 40, True))
         heading.pack_start(logo, False, False, 0)
         names = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
-        names.pack_start(_label('TinyFlow', 'title'), False, False, 0)
-        names.pack_start(_label('Offline dictation', 'subtitle'), False, False, 0)
+        names.pack_start(_label('TinyFlow', 'center-title'), False, False, 0)
+        names.pack_start(_label('Offline dictation', 'muted'), False, False, 0)
         heading.pack_start(names, True, True, 0)
-        heading.pack_end(_button('×', self.window.hide, 'flat'), False, False, 0)
-        root.pack_start(heading, False, False, 0)
+        close = _button('×', self.window.hide, 'exit')
+        close.get_style_context().add_class('dismiss')
+        close.set_valign(Gtk.Align.CENTER)
+        close.get_accessible().set_name('Close')
+        heading.pack_end(close, False, False, 0)
+        # Use the branded header instead of a second compositor/GTK title bar.
+        heading.get_style_context().add_class('center-heading')
+        self.window.set_titlebar(heading)
 
         root.pack_start(_label('Language models', 'section'), False, False, 0)
         self.model_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
@@ -128,15 +212,17 @@ class UI:
         self.model_card.pack_start(_label('Selected languages', 'muted'), False, False, 0)
         scroller = Gtk.ScrolledWindow()
         scroller.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
-        scroller.set_min_content_height(100)
-        scroller.set_max_content_height(190)
+        scroller.set_min_content_height(36)
+        scroller.set_max_content_height(128)
         scroller.set_propagate_natural_height(True)
         self.rows = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
         scroller.add(self.rows)
         self.model_card.pack_start(scroller, True, True, 0)
         picker_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        self.picker = Gtk.ComboBoxText()
-        self.picker.set_hexpand(True)
+        self.picker = _Picker()
+        self.picker.set_size_request(186, -1)
+        self.picker.set_has_tooltip(True)
+        self.picker.connect('query-tooltip', self._language_tooltip)
         picker_row.pack_start(self.picker, True, True, 0)
         self.add_button = _button('Add / download', self._download, 'accent')
         picker_row.pack_start(self.add_button, False, False, 0)
@@ -144,33 +230,28 @@ class UI:
 
         settings = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
         settings.get_style_context().add_class('card')
-        auto = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
-        auto.pack_start(_label('Start automatically', 'section'), True, True, 0)
+
+        def add_setting(name, control):
+            row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+            row.pack_start(_label(name, 'section'), True, True, 0)
+            row.pack_end(control, False, False, 0)
+            settings.pack_start(row, False, False, 0)
+
         self.autostart = Gtk.Switch()
         self.autostart.connect('notify::active', self._autostart_changed)
-        auto.pack_end(self.autostart, False, False, 0)
-        settings.pack_start(auto, False, False, 0)
-        captions = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
-        captions.pack_start(_label('Live captions', 'section'), True, True, 0)
+        add_setting('Start automatically', self.autostart)
         self.caption_switch = Gtk.Switch()
         self.caption_switch.set_tooltip_text('Show an on-device preview during your next dictation')
         self.caption_switch.connect('notify::active', self._captions_changed)
-        captions.pack_end(self.caption_switch, False, False, 0)
-        settings.pack_start(captions, False, False, 0)
-        limit = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
-        limit.pack_start(_label('Recording limit', 'section'), True, True, 0)
-        self.limit_picker = Gtk.ComboBoxText()
-        for minutes, name in self.limits.items():
-            self.limit_picker.append(str(minutes), name)
+        add_setting('Live captions', self.caption_switch)
+        self.limit_picker = _Picker(self.on_limit)
+        self.limit_picker.get_style_context().add_class('timer')
+        self.limit_picker.label.set_ellipsize(Pango.EllipsizeMode.NONE)
+        self.limit_picker.set_choices(self.limits, self._limit)
         self.limit_picker.set_tooltip_text('Applies to your next dictation')
-        self.limit_picker.connect('changed', self._limit_changed)
-        limit.pack_end(self.limit_picker, False, False, 0)
-        settings.pack_start(limit, False, False, 0)
-        shortcut = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
-        shortcut.pack_start(_label('Start or finish dictation', 'muted'), True, True, 0)
+        add_setting('Recording limit', self.limit_picker)
         self.shortcut = _label(self._shortcut, 'shortcut')
-        shortcut.pack_end(self.shortcut, False, False, 0)
-        settings.pack_start(shortcut, False, False, 0)
+        add_setting('Start or finish dictation', self.shortcut)
         root.pack_start(settings, False, False, 0)
         footer = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         self.status = _label('', 'muted')
@@ -178,7 +259,9 @@ class UI:
         self.status.set_max_width_chars(32)
         self.status.set_width_chars(1)
         footer.pack_start(self.status, True, True, 0)
-        footer.pack_end(_button('Quit TinyFlow', self.on_quit, 'flat'), False, False, 0)
+        quit_button = _button('Quit TinyFlow', self.on_quit, 'exit')
+        quit_button.set_valign(Gtk.Align.CENTER)
+        footer.pack_end(quit_button, False, False, 0)
         root.pack_end(footer, False, False, 0)
 
     def _build_bubble(self):
@@ -271,7 +354,7 @@ class UI:
         self._syncing = True
         self.autostart.set_active(self._autostart)
         self.caption_switch.set_active(self._captions)
-        self.limit_picker.set_active_id(str(self._limit))
+        self.limit_picker.select(self._limit)
         self._syncing = False
         self.status.set_text(self._message)
         self.shortcut.set_text(self._shortcut)
@@ -282,20 +365,23 @@ class UI:
                 bar.set_fraction(max(0.0, min(100.0, percent)) / 100.0)
                 bar.set_text(f'Downloading… {percent:.0f}%')
             return
-        previous = self.picker.get_active_id()
-        self.picker.remove_all()
-        for code, name in self.languages.items():
-            if code not in self.selected:
-                self.picker.append(code, name)
-        if not (previous and self.picker.set_active_id(previous)) and not (
-                not self.selected and self.picker.set_active_id('en')):
-            self.picker.set_active(0)
+        available = {c: name for c, name in self.languages.items() if c not in self.selected}
+        preferred = self.picker.value
+        if preferred not in available and not self.selected:
+            preferred = 'en'
+        self.picker.set_choices(available, preferred)
         self._update_add_button()
         self._render_rows()
         self._rows_dirty = False
 
     def _update_add_button(self):
-        self.add_button.set_sensitive(self.picker.get_active_id() is not None and not self.downloads)
+        self.add_button.set_sensitive(self.picker.value is not None and not self.downloads)
+
+    def _language_tooltip(self, picker, x, y, keyboard, tooltip):
+        if not picker.label.get_layout().is_ellipsized():
+            return False
+        tooltip.set_text(picker.label.get_text())
+        return True
 
     def _render_rows(self):
         self._progress_bars = {}
@@ -307,13 +393,23 @@ class UI:
             box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=5)
             box.get_style_context().add_class('row')
             line = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-            line.pack_start(_label(self.languages.get(code, code)), True, True, 0)
+            name = self.languages.get(code, code)
+            choose = Gtk.Button()
+            choose.get_style_context().add_class('language-row')
+            choose.connect('clicked', lambda _, c=code: self.on_select(c))
+            choose.get_accessible().set_name(name + (' (active)' if code == self.current else ''))
+            content = Gtk.Box(spacing=8)
+            content.pack_start(_label(name), True, True, 0)
             if code == self.current:
-                line.pack_end(_label('Active', 'muted'), False, False, 0)
-            else:
-                line.pack_end(_button('Select', lambda c=code: self.on_select(c), 'flat'), False, False, 0)
-            remove = _button('×', lambda c=code: self.on_remove(c), 'flat')
-            remove.set_tooltip_text('Remove ' + self.languages.get(code, code))
+                content.pack_end(_label('Active', 'active-badge'), False, False, 0)
+            choose.add(content)
+            line.pack_start(choose, True, True, 0)
+            remove = Gtk.Button.new_from_icon_name('user-trash-symbolic', Gtk.IconSize.BUTTON)
+            remove.get_style_context().add_class('flat')
+            remove.get_style_context().add_class('trash')
+            remove.connect('clicked', lambda _, c=code: self.on_remove(c))
+            remove.set_tooltip_text('Remove ' + name)
+            remove.get_accessible().set_name('Remove ' + name)
             line.pack_end(remove, False, False, 0)
             box.pack_start(line, False, False, 0)
             self._add_progress(box, code)
@@ -337,7 +433,7 @@ class UI:
             box.pack_start(bar, False, False, 0)
 
     def _download(self):
-        code = self.picker.get_active_id()
+        code = self.picker.value
         if code and not self.downloads:
             self.on_download(code)
 
@@ -348,11 +444,6 @@ class UI:
     def _captions_changed(self, switch, _property):
         if not self._syncing:
             self.on_captions(switch.get_active())
-
-    def _limit_changed(self, picker):
-        active = picker.get_active_id()
-        if not self._syncing and active is not None:
-            self.on_limit(int(active))
 
     def progress(self, code, percent):
         existed = code in self.downloads

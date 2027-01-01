@@ -19,8 +19,9 @@ required for English.
 3. Focus a text field, press the shortcut and wait for the waveform. Speak,
    then press the shortcut again or click the check mark to insert. Click
    the cross to discard. Closing the Control Center leaves the tray running.
-4. Add another language in the Control Center. Click the two-letter code
-   during recording to change languages without discarding earlier speech.
+4. Click a language row in the Control Center to make it active. The trash
+   icon removes it from the list. During recording, click the two-letter
+   code to switch languages without discarding earlier speech.
 
 ### Live captions and recording limits
 

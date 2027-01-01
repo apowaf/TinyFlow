@@ -1,6 +1,9 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-3.0-or-later
 set -eu
+# All GIO paths are local. Don't wait for a stalled GVfs daemon on a hotkey.
+export GIO_USE_VFS=local
+export GIO_USE_VOLUME_MONITOR=unix
 if [ "${1:-}" = "--toggle" ] && command -v gdbus >/dev/null; then
     # Avoid starting another Python/GTK process on each keypress.
     if gdbus call --session --dest org.tinyflow.Linux --object-path /org/tinyflow/Linux \

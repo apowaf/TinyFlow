@@ -67,7 +67,8 @@ binding and label, then relaunch. The AppImage never rewrites Niri settings.
 Focus a text field, press the shortcut to start, and press it again or
 click ✓ to insert. × discards. Click the two-letter button to cycle through
 languages added in the control center. Earlier speech stays in the transcript.
-Removing a language from the cycle does not delete the cached download.
+Click a language row to make it active. The trash icon removes it from
+the cycle without deleting the cached download.
 
 ### Live captions and recording limits
 

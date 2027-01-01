@@ -14,8 +14,9 @@ use windows_sys::{
         Graphics::Gdi::*,
         System::LibraryLoader::GetModuleHandleW,
         UI::{
-            Controls::{DRAWITEMSTRUCT, ODS_FOCUS, WM_MOUSELEAVE},
+            Controls::{DRAWITEMSTRUCT, MEASUREITEMSTRUCT, ODS_FOCUS, ODS_SELECTED, WM_MOUSELEAVE},
             Input::KeyboardAndMouse::*,
+            Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
             WindowsAndMessaging::*,
         },
     },
@@ -35,17 +36,20 @@ unsafe extern "system" {
 }
 
 const ACTION: u32 = WM_APP + 10;
-const CENTER_STYLE: u32 =
-    WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN;
+// The branded header owns the only close button, including under DWM.
+const CENTER_STYLE: u32 = WS_POPUP | WS_CLIPCHILDREN;
 const CENTER_EX: u32 = WS_EX_APPWINDOW | WS_EX_CONTROLPARENT;
 const OVERLAY_EX: u32 = WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
-const WIDTH: i32 = 416;
-const HEIGHT: i32 = 555;
+const WIDTH: i32 = 457;
+const HEIGHT: i32 = 580;
+const ROW_SAVING: i32 = 46;
 const PILL_W: i32 = 238;
 const PILL_H: i32 = 52;
 const PANEL_W: i32 = 392;
 const CAPTION_H: i32 = 74;
 const RECOVERY_H: i32 = 96;
+const RECOVERY_KEEP: &str = "Keep transcript";
+const RECOVERY_DISCARD: &str = "Discard";
 
 const BG: u32 = rgb(16, 17, 16);
 const CARD: u32 = rgb(36, 37, 34);
@@ -56,16 +60,24 @@ const MUTED: u32 = rgb(188, 190, 182);
 const DIM: u32 = rgb(127, 130, 119);
 const LIME: u32 = rgb(218, 250, 135);
 const PILL: u32 = rgb(26, 27, 25);
+const HOVER: u32 = rgb(69, 72, 62);
+const FLYOUT: u32 = rgb(44, 46, 40);
 
-const LIST: usize = 0;
-const SELECT: usize = 1;
-const REMOVE: usize = 2;
-const PICKER: usize = 3;
-const ADD: usize = 4;
-const AUTO: usize = 5;
-const CAPTIONS: usize = 6;
-const LIMIT: usize = 7;
-const QUIT: usize = 8;
+const BACK: usize = 0;
+const NEXT: usize = 1;
+const SELECT: usize = 2;
+const REMOVE: usize = 3;
+const PICKER: usize = 6;
+const ADD: usize = 7;
+const AUTO: usize = 8;
+const CAPTIONS: usize = 9;
+const LIMIT: usize = 10;
+const QUIT: usize = 11;
+const CLOSE: usize = 12;
+const OPTIONS: usize = 13;
+const CONTROL_COUNT: usize = OPTIONS + 1;
+const VISIBLE_ROWS: usize = 2;
+const OPTION_HEIGHT: i32 = 32;
 
 #[derive(Clone, Default)]
 struct Model {
@@ -83,12 +95,17 @@ struct Model {
 struct Center {
     owner: HWND,
     dpi: Cell<u32>,
-    children: Cell<[HWND; 9]>,
-    font: Cell<HFONT>,
-    bg: HBRUSH,
+    children: Cell<[HWND; CONTROL_COUNT]>,
+    fonts: Cell<[HFONT; 4]>,
+    flyout_brush: HBRUSH,
     model: RefCell<Model>,
     rows: RefCell<Vec<usize>>,
     choices: RefCell<Vec<usize>>,
+    first_row: Cell<usize>,
+    picker_row: Cell<usize>,
+    hover: Cell<Option<usize>>,
+    popup: Cell<Option<usize>>,
+    popup_hover: Cell<Option<usize>>,
 }
 
 struct Overlay {
@@ -103,6 +120,7 @@ struct Overlay {
     pressed: Cell<usize>,
     caption: RefCell<String>,
     recovery: Cell<Option<&'static str>>,
+    recovery_widths: Cell<(i32, i32)>,
 }
 
 pub struct Ui {
@@ -132,12 +150,17 @@ impl Ui {
                 center: Box::new(Center {
                     owner,
                     dpi: Cell::new(96),
-                    children: Cell::new([null_mut(); 9]),
-                    font: Cell::new(null_mut()),
-                    bg: CreateSolidBrush(CARD),
+                    children: Cell::new([null_mut(); CONTROL_COUNT]),
+                    fonts: Cell::new([null_mut(); 4]),
+                    flyout_brush: CreateSolidBrush(FLYOUT),
                     model: RefCell::new(Model::default()),
                     rows: RefCell::new(Vec::new()),
                     choices: RefCell::new(Vec::new()),
+                    first_row: Cell::new(0),
+                    picker_row: Cell::new(0),
+                    hover: Cell::new(None),
+                    popup: Cell::new(None),
+                    popup_hover: Cell::new(None),
                 }),
                 overlay: Box::new(Overlay {
                     owner,
@@ -151,6 +174,7 @@ impl Ui {
                     pressed: Cell::new(0),
                     caption: RefCell::new(String::new()),
                     recovery: Cell::new(None),
+                    recovery_widths: Cell::new((164, 196)),
                 }),
                 window: null_mut(),
                 pill: null_mut(),
@@ -200,9 +224,6 @@ impl Ui {
                 ShowWindow(self.window, SW_SHOW);
             }
             SetForegroundWindow(self.window);
-            if GetFocus().is_null() || IsChild(self.window, GetFocus()) == 0 {
-                SetFocus(self.center.children.get()[AUTO]);
-            }
         }
     }
 
@@ -226,7 +247,7 @@ impl Ui {
             )
         };
         let picker = if rebuild && previous_picker {
-            unsafe { self.center.picker_code() }
+            self.center.picker_code()
         } else {
             None
         };
@@ -360,46 +381,73 @@ impl Drop for Ui {
                     DestroyWindow(window);
                 }
             }
-            DeleteObject(self.center.font.get());
-            DeleteObject(self.center.bg);
+            for font in self.center.fonts.get() {
+                DeleteObject(font);
+            }
+            DeleteObject(self.center.flyout_brush);
         }
     }
 }
 
+fn control_rect(id: usize, compact: bool) -> RECT {
+    let shift = if compact { ROW_SAVING } else { 0 };
+    match id {
+        BACK => rect(345, 133, 30, 26),
+        NEXT => rect(389, 133, 30, 26),
+        SELECT | 4 => rect(38, 164 + 46 * ((id - SELECT) / 2) as i32, 339, 39),
+        REMOVE | 5 => rect(381, 164 + 46 * ((id - REMOVE) / 2) as i32, 38, 39),
+        PICKER => rect(38, 257 - shift, 190, 38),
+        ADD => rect(236, 257 - shift, 183, 38),
+        AUTO => rect(38, 337 - shift, 381, 30),
+        CAPTIONS => rect(38, 371 - shift, 381, 30),
+        LIMIT => rect(286, 409 - shift, 133, 38),
+        QUIT => rect(317, 524 - shift, 116, 30),
+        CLOSE => rect(403, 31, 30, 30),
+        _ => rect(0, 0, 0, 0),
+    }
+}
+
 impl Center {
+    fn child(&self, id: usize) -> HWND {
+        self.children.get()[id]
+    }
+
     unsafe fn build(&self, hwnd: HWND) {
-        let tab = WS_CHILD | WS_VISIBLE | WS_TABSTOP;
-        let button = tab | BS_OWNERDRAW as u32;
-        let definitions = [
-            (
-                w!("LISTBOX"),
-                w!("Installed languages"),
-                tab | (LBS_NOTIFY | LBS_NOINTEGRALHEIGHT) as u32 | WS_VSCROLL,
-            ),
-            (w!("BUTTON"), w!("Select"), button),
-            (w!("BUTTON"), w!("Remove"), button),
-            (
-                w!("COMBOBOX"),
-                w!("Available languages"),
-                tab | CBS_DROPDOWNLIST as u32 | WS_VSCROLL,
-            ),
-            (w!("BUTTON"), w!("Add / download"), button),
-            (w!("BUTTON"), w!("Start automatically"), button),
-            (w!("BUTTON"), w!("Live captions"), button),
-            (
-                w!("COMBOBOX"),
-                w!("Recording limit"),
-                tab | CBS_DROPDOWNLIST as u32 | WS_VSCROLL,
-            ),
-            (w!("BUTTON"), w!("Quit TinyFlow"), button),
+        let labels = [
+            w!("Previous languages"),
+            w!("More languages"),
+            w!("Select"),
+            w!("Remove"),
+            w!("Select"),
+            w!("Remove"),
+            w!("Available languages"),
+            w!("Add / download"),
+            w!("Start automatically"),
+            w!("Live captions"),
+            w!("Recording limit"),
+            w!("Quit TinyFlow"),
+            w!("Close"),
+            w!("Options"),
         ];
-        let instance = GetModuleHandleW(null());
         self.children.set(std::array::from_fn(|id| {
-            let (class, text, style) = definitions[id];
-            CreateWindowExW(
+            let (class, style) = if id == OPTIONS {
+                (
+                    w!("LISTBOX"),
+                    WS_CHILD
+                        | WS_CLIPSIBLINGS
+                        | (LBS_NOTIFY | LBS_OWNERDRAWFIXED | LBS_HASSTRINGS | LBS_NOINTEGRALHEIGHT)
+                            as u32,
+                )
+            } else {
+                (
+                    w!("BUTTON"),
+                    WS_CHILD | WS_CLIPSIBLINGS | WS_TABSTOP | BS_OWNERDRAW as u32,
+                )
+            };
+            let child = CreateWindowExW(
                 0,
                 class,
-                text,
+                labels[id],
                 style,
                 0,
                 0,
@@ -407,54 +455,75 @@ impl Center {
                 0,
                 hwnd,
                 (100 + id) as HMENU,
-                instance,
+                GetModuleHandleW(null()),
                 null(),
-            )
-        }));
-        for (_, label) in RecordingLimit::OPTIONS {
-            SendMessageW(
-                self.children.get()[LIMIT],
-                CB_ADDSTRING,
-                0,
-                wide(label).as_ptr() as isize,
             );
-        }
+            if !child.is_null() {
+                SetWindowSubclass(
+                    child,
+                    Some(center_control_proc),
+                    id,
+                    self as *const Self as usize,
+                );
+            }
+            child
+        }));
         self.layout(hwnd, dpi(hwnd));
     }
 
     unsafe fn layout(&self, hwnd: HWND, dpi: u32) {
+        self.close_popup(true);
         self.dpi.set(dpi);
-        let old = self.font.replace(font(dpi, 14, 400));
-        for (child, (x, y, w, h)) in self.children.get().into_iter().zip([
-            (36, 131, 344, 105),
-            (36, 244, 74, 29),
-            (118, 244, 82, 29),
-            (36, 282, 207, 230),
-            (251, 280, 129, 32),
-            (319, 342, 61, 28),
-            (319, 421, 61, 28),
-            (235, 455, 145, 130),
-            (288, 508, 104, 31),
-        ]) {
-            if !child.is_null() {
-                SendMessageW(child, WM_SETFONT, self.font.get() as usize, 0);
-                MoveWindow(child, px(x, dpi), px(y, dpi), px(w, dpi), px(h, dpi), 1);
-            }
+        let old = self.fonts.replace([
+            font(dpi, 12, 400),
+            font(dpi, 15, 400),
+            font(dpi, 14, 700),
+            font(dpi, 25, 800),
+        ]);
+        self.position_controls(dpi);
+        let options = self.child(OPTIONS);
+        SendMessageW(options, WM_SETFONT, self.fonts.get()[1] as usize, 0);
+        SendMessageW(
+            options,
+            LB_SETITEMHEIGHT,
+            0,
+            px(OPTION_HEIGHT, dpi) as isize,
+        );
+        for font in old {
+            DeleteObject(font);
         }
-        DeleteObject(old);
         InvalidateRect(hwnd, null(), 0);
     }
 
-    unsafe fn picker_code(&self) -> Option<String> {
-        let row = SendMessageW(self.children.get()[PICKER], CB_GETCURSEL, 0, 0) as usize;
-        let index = *self.choices.borrow().get(row)?;
+    fn compact(&self) -> bool {
+        self.rows.borrow().len() < VISIBLE_ROWS
+    }
+
+    unsafe fn position_controls(&self, dpi: u32) {
+        let compact = self.compact();
+        for id in 0..OPTIONS {
+            let r = control_rect(id, compact);
+            MoveWindow(
+                self.child(id),
+                px(r.left, dpi),
+                px(r.top, dpi),
+                px(r.right - r.left, dpi),
+                px(r.bottom - r.top, dpi),
+                1,
+            );
+        }
+    }
+
+    fn picker_code(&self) -> Option<String> {
+        let index = *self.choices.borrow().get(self.picker_row.get())?;
         Some(self.model.borrow().languages.get(index)?.0.clone())
     }
 
     unsafe fn sync(&self, hwnd: HWND, rebuild: bool, previous: Option<&str>) {
-        let c = self.children.get();
         if rebuild {
-            let model = self.model.borrow().clone();
+            self.close_popup(true);
+            let was_compact = self.compact();
+            let model = self.model.borrow();
             let rows: Vec<_> = model
                 .selected
                 .iter()
@@ -463,316 +532,681 @@ impl Center {
             let choices: Vec<_> = (0..model.languages.len())
                 .filter(|&i| !model.selected.contains(&model.languages[i].0))
                 .collect();
-            SendMessageW(c[LIST], WM_SETREDRAW, 0, 0);
-            SendMessageW(c[LIST], LB_RESETCONTENT, 0, 0);
-            SendMessageW(c[PICKER], CB_RESETCONTENT, 0, 0);
-            let mut selected_row = 0;
-            for (row, &index) in rows.iter().enumerate() {
-                let (code, label) = &model.languages[index];
-                let entry = if *code == model.current {
-                    selected_row = row;
-                    wide(&format!("{label}  ·  Active"))
-                } else {
-                    wide(label)
-                };
-                SendMessageW(c[LIST], LB_ADDSTRING, 0, entry.as_ptr() as isize);
-            }
             let preferred = previous.or(if rows.is_empty() { Some("en") } else { None });
-            let mut picker_row = 0;
-            for (row, &index) in choices.iter().enumerate() {
-                let (code, label) = &model.languages[index];
-                if Some(code.as_str()) == preferred {
-                    picker_row = row;
-                }
-                SendMessageW(c[PICKER], CB_ADDSTRING, 0, wide(label).as_ptr() as isize);
-            }
+            self.picker_row.set(
+                choices
+                    .iter()
+                    .position(|&i| Some(model.languages[i].0.as_str()) == preferred)
+                    .unwrap_or(0),
+            );
+            self.first_row.set(
+                self.first_row
+                    .get()
+                    .min(rows.len().saturating_sub(VISIBLE_ROWS)),
+            );
             *self.rows.borrow_mut() = rows;
             *self.choices.borrow_mut() = choices;
-            SendMessageW(c[LIST], LB_SETCURSEL, selected_row, 0);
-            SendMessageW(c[PICKER], CB_SETCURSEL, picker_row, 0);
-            SendMessageW(c[LIST], WM_SETREDRAW, 1, 0);
-            let empty = self.rows.borrow().is_empty();
-            ShowWindow(c[LIST], if empty { SW_HIDE } else { SW_SHOW });
-            InvalidateRect(c[LIST], null(), 1);
-            let has_choices = !self.choices.borrow().is_empty();
-            EnableWindow(c[PICKER], has_choices as BOOL);
+            drop(model);
+            if was_compact != self.compact() || IsWindowVisible(hwnd) == 0 {
+                let dpi = self.dpi.get();
+                let height = HEIGHT - if self.compact() { ROW_SAVING } else { 0 };
+                SetWindowPos(
+                    hwnd,
+                    null_mut(),
+                    0,
+                    0,
+                    px(WIDTH, dpi),
+                    px(height, dpi),
+                    SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
+                );
+                self.position_controls(dpi);
+            }
         }
-        let (auto, captions, limit) = {
-            let model = self.model.borrow();
-            (model.auto, model.live_captions, model.limit)
+        let (auto, captions, busy, limit) = {
+            let m = self.model.borrow();
+            (m.auto, m.live_captions, m.busy, m.limit)
         };
-        SetWindowTextW(
-            c[AUTO],
-            if auto {
-                w!("Start automatically: On")
-            } else {
-                w!("Start automatically: Off")
-            },
-        );
-        SetWindowTextW(
-            c[CAPTIONS],
-            if captions {
-                w!("Live captions: On")
-            } else {
-                w!("Live captions: Off")
-            },
-        );
-        if let Some(row) = RecordingLimit::OPTIONS
-            .iter()
-            .position(|&(value, _)| value == limit)
-        {
-            SendMessageW(c[LIMIT], CB_SETCURSEL, row, 0);
+        for (id, label, on) in [
+            (AUTO, "Start automatically", auto),
+            (CAPTIONS, "Live captions", captions),
+        ] {
+            window_label(
+                self.child(id),
+                &format!("{label}: {}", if on { "On" } else { "Off" }),
+            );
         }
-        self.buttons();
+        let choice = self
+            .option_label(PICKER, self.picker_row.get())
+            .unwrap_or_else(|| "No languages available".into());
+        window_label(
+            self.child(PICKER),
+            &format!("Available languages: {choice}"),
+        );
+        let label = self
+            .option_label(LIMIT, Self::limit_row(limit))
+            .unwrap_or_default();
+        window_label(self.child(LIMIT), &format!("Recording limit: {label}"));
+        EnableWindow(
+            self.child(PICKER),
+            (!self.choices.borrow().is_empty()) as BOOL,
+        );
+        EnableWindow(
+            self.child(ADD),
+            (!busy && !self.choices.borrow().is_empty()) as BOOL,
+        );
+        self.sync_rows(hwnd);
+        for id in PICKER..OPTIONS {
+            ShowWindow(self.child(id), SW_SHOWNA);
+            InvalidateRect(self.child(id), null(), 0);
+        }
+    }
+
+    unsafe fn sync_rows(&self, hwnd: HWND) {
+        let rows = self.rows.borrow();
+        let model = self.model.borrow();
+        let first = self.first_row.get();
+        for slot in 0..VISIBLE_ROWS {
+            let select = self.child(SELECT + 2 * slot);
+            let remove = self.child(REMOVE + 2 * slot);
+            let entry = rows.get(first + slot).map(|&i| &model.languages[i]);
+            if let Some((_, label)) = entry {
+                window_label(select, &format!("Select {label}"));
+                window_label(remove, &format!("Remove {label}"));
+            }
+            if (GetFocus() == select && entry.is_none())
+                || (GetFocus() == remove && entry.is_none())
+            {
+                SetFocus(if entry.is_some() {
+                    remove
+                } else {
+                    self.child(PICKER)
+                });
+            }
+            ShowWindow(select, if entry.is_some() { SW_SHOWNA } else { SW_HIDE });
+            ShowWindow(remove, if entry.is_some() { SW_SHOWNA } else { SW_HIDE });
+            InvalidateRect(select, null(), 0);
+            InvalidateRect(remove, null(), 0);
+        }
+        let scrollable = rows.len() > VISIBLE_ROWS;
+        for (id, enabled) in [(BACK, first > 0), (NEXT, first + VISIBLE_ROWS < rows.len())] {
+            let child = self.child(id);
+            if GetFocus() == child && !enabled {
+                SetFocus(self.child(if scrollable {
+                    if id == BACK {
+                        NEXT
+                    } else {
+                        BACK
+                    }
+                } else if rows.is_empty() {
+                    PICKER
+                } else {
+                    REMOVE
+                }));
+            }
+            EnableWindow(child, enabled as BOOL);
+            ShowWindow(child, if scrollable { SW_SHOWNA } else { SW_HIDE });
+            InvalidateRect(child, null(), 0);
+        }
         InvalidateRect(hwnd, null(), 0);
     }
 
-    unsafe fn index(&self, picker: bool) -> Option<usize> {
-        let c = self.children.get();
-        let (child, get_sel, indices) = if picker {
-            (c[PICKER], CB_GETCURSEL, &self.choices)
-        } else {
-            (c[LIST], LB_GETCURSEL, &self.rows)
-        };
-        let row = SendMessageW(child, get_sel, 0, 0) as usize;
-        indices.borrow().get(row).copied()
-    }
-
-    unsafe fn buttons(&self) {
-        let index = self.index(false);
-        let can_add = self.index(true).is_some();
-        let (can_select, busy) = {
-            let model = self.model.borrow();
-            (
-                index.is_some_and(|i| model.languages[i].0 != model.current),
-                model.busy,
-            )
-        };
-        let children = self.children.get();
-        for (id, enabled) in [
-            (SELECT, can_select),
-            (REMOVE, index.is_some()),
-            (ADD, can_add && !busy),
-        ] {
-            EnableWindow(children[id], enabled as BOOL);
+    unsafe fn scroll_rows(&self, hwnd: HWND, delta: i32) {
+        let last = self.rows.borrow().len().saturating_sub(VISIBLE_ROWS);
+        let next = (self.first_row.get() as i32 + delta).clamp(0, last as i32) as usize;
+        if next != self.first_row.replace(next) {
+            self.sync_rows(hwnd);
         }
     }
 
-    unsafe fn command(&self, id: usize, notice: u32) {
-        match (id, notice) {
-            (LIST, LBN_SELCHANGE) | (PICKER, CBN_SELCHANGE) => self.buttons(),
-            (LIST, LBN_DBLCLK) | (SELECT, BN_CLICKED) => {
-                if let Some(index) = self.index(false) {
-                    if self.model.borrow().languages[index].0 != self.model.borrow().current {
-                        send(self.owner, 4, index);
-                    }
+    fn limit_row(limit: RecordingLimit) -> usize {
+        RecordingLimit::OPTIONS
+            .iter()
+            .position(|&(value, _)| value == limit)
+            .unwrap_or(0)
+    }
+
+    fn option_label(&self, id: usize, row: usize) -> Option<String> {
+        if id == LIMIT {
+            Some(RecordingLimit::OPTIONS.get(row)?.1.to_owned())
+        } else {
+            let i = *self.choices.borrow().get(row)?;
+            Some(self.model.borrow().languages.get(i)?.1.clone())
+        }
+    }
+
+    fn option_selection(&self, id: usize) -> usize {
+        if id == PICKER {
+            self.picker_row.get()
+        } else {
+            Self::limit_row(self.model.borrow().limit)
+        }
+    }
+
+    unsafe fn open_popup(&self, id: usize) {
+        let count = if id == PICKER {
+            self.choices.borrow().len()
+        } else {
+            RecordingLimit::OPTIONS.len()
+        };
+        if count == 0 || self.popup.get().is_some() {
+            return;
+        }
+        let options = self.child(OPTIONS);
+        let dpi = self.dpi.get();
+        self.popup.set(Some(id));
+        SendMessageW(options, WM_SETREDRAW, 0, 0);
+        SendMessageW(options, LB_RESETCONTENT, 0, 0);
+        for row in 0..count {
+            if let Some(label) = self.option_label(id, row) {
+                SendMessageW(options, LB_ADDSTRING, 0, wide(&label).as_ptr() as isize);
+            }
+        }
+        let anchor = control_rect(id, self.compact());
+        let rows = count.min(5);
+        let height = rows as i32 * px(OPTION_HEIGHT, dpi);
+        let dc = GetDC(options);
+        let mut width = px((anchor.right - anchor.left).max(140), dpi);
+        if !dc.is_null() {
+            for row in 0..count {
+                if let Some(label) = self.option_label(id, row) {
+                    width = width.max(text_width(dc, &label, self.fonts.get()[1]) + px(54, dpi));
                 }
             }
-            (ADD, BN_CLICKED) if !self.model.borrow().busy => {
-                if let Some(index) = self.index(true) {
+            ReleaseDC(options, dc);
+        }
+        width = width.min(px(381, dpi));
+        let x = px(
+            if id == LIMIT {
+                anchor.right
+            } else {
+                anchor.left
+            },
+            dpi,
+        ) - if id == LIMIT { width } else { 0 };
+        let below = px(anchor.bottom + 5, dpi);
+        let center_height = HEIGHT - if self.compact() { ROW_SAVING } else { 0 };
+        let y = if below + height > px(center_height - 14, dpi) {
+            px(anchor.top - 5, dpi) - height
+        } else {
+            below
+        };
+        SetWindowPos(options, HWND_TOP, x, y, width, height, SWP_NOACTIVATE);
+        round_region(options, width, height, px(28, dpi));
+        let selected = self.option_selection(id);
+        SendMessageW(options, LB_SETCURSEL, selected, 0);
+        SendMessageW(
+            options,
+            LB_SETTOPINDEX,
+            selected.saturating_sub(rows / 2).min(count - rows),
+            0,
+        );
+        SendMessageW(options, WM_SETREDRAW, 1, 0);
+        ShowWindow(options, SW_SHOWNA);
+        SetFocus(options);
+        InvalidateRect(options, null(), 1);
+        InvalidateRect(self.child(id), null(), 0);
+    }
+
+    unsafe fn close_popup(&self, restore: bool) {
+        if let Some(id) = self.popup.replace(None) {
+            self.popup_hover.set(None);
+            if restore && GetFocus() == self.child(OPTIONS) {
+                SetFocus(self.child(id));
+            }
+            ShowWindow(self.child(OPTIONS), SW_HIDE);
+            InvalidateRect(GetParent(self.child(id)), null(), 0);
+            InvalidateRect(self.child(id), null(), 0);
+        }
+    }
+
+    unsafe fn commit_option(&self) {
+        let Some(id) = self.popup.get() else { return };
+        let row = SendMessageW(self.child(OPTIONS), LB_GETCURSEL, 0, 0) as usize;
+        self.close_popup(true);
+        if let Some(label) = self.option_label(id, row) {
+            if id == PICKER {
+                self.picker_row.set(row);
+                window_label(self.child(PICKER), &format!("Available languages: {label}"));
+            } else if row != self.option_selection(LIMIT) {
+                send(self.owner, 10, row);
+            }
+        }
+    }
+
+    unsafe fn command(&self, hwnd: HWND, id: usize, notice: u32) {
+        if id == OPTIONS {
+            if notice == LBN_KILLFOCUS {
+                self.close_popup(false);
+            }
+            return;
+        }
+        if notice != BN_CLICKED {
+            return;
+        }
+        match id {
+            BACK => self.scroll_rows(hwnd, -1),
+            NEXT => self.scroll_rows(hwnd, 1),
+            SELECT..=5 => {
+                if let Some(&index) = self
+                    .rows
+                    .borrow()
+                    .get(self.first_row.get() + (id - SELECT) / 2)
+                {
+                    send(
+                        self.owner,
+                        if (id - SELECT) % 2 == 0 { 4 } else { 5 },
+                        index,
+                    );
+                }
+            }
+            PICKER | LIMIT => self.open_popup(id),
+            ADD if !self.model.borrow().busy => {
+                if let Some(&index) = self.choices.borrow().get(self.picker_row.get()) {
                     send(self.owner, 4, index);
                 }
             }
-            (REMOVE, BN_CLICKED) => {
-                if let Some(index) = self.index(false) {
-                    send(self.owner, 5, index);
-                }
+            AUTO => send(self.owner, 6, 0),
+            CAPTIONS => send(self.owner, 9, (!self.model.borrow().live_captions) as usize),
+            QUIT => send(self.owner, 7, 0),
+            CLOSE => {
+                SendMessageW(hwnd, WM_CLOSE, 0, 0);
             }
-            (AUTO, BN_CLICKED) => send(self.owner, 6, 0),
-            (CAPTIONS, BN_CLICKED) => {
-                send(self.owner, 9, (!self.model.borrow().live_captions) as usize)
-            }
-            (LIMIT, CBN_SELCHANGE) => {
-                let row = SendMessageW(self.children.get()[LIMIT], CB_GETCURSEL, 0, 0);
-                if row >= 0 {
-                    send(self.owner, 10, row as usize);
-                }
-            }
-            (QUIT, BN_CLICKED) => send(self.owner, 7, 0),
             _ => {}
         }
     }
 
+    unsafe fn setting_label(&self, dc: HDC, label: &str, bounds: RECT) {
+        text(dc, label, bounds, self.fonts.get()[2], WHITE, SINGLE);
+    }
+
     unsafe fn paint(&self, hwnd: HWND) {
         let dpi = self.dpi.get();
-        let (shortcut, status, busy) = {
-            let model = self.model.borrow();
-            (model.shortcut.clone(), model.status.clone(), model.busy)
+        let model = self.model.borrow();
+        let rows = self.rows.borrow();
+        let shift = if rows.len() < VISIBLE_ROWS {
+            ROW_SAVING
+        } else {
+            0
         };
-        let empty = self.rows.borrow().is_empty();
+        let [small, regular, strong, heading] = self.fonts.get();
         paint(hwnd, |dc, bounds| {
             box_fill(dc, bounds, 0, BG);
             let r = |x, y, w, h| scaled(x, y, w, h, dpi);
-            let regular = self.font.get();
-            let heading = font(dpi, 26, 750);
-            let strong = font(dpi, 14, 650);
-            let hicon = icon(GetModuleHandleW(null()));
-            if !hicon.is_null() {
-                DrawIconEx(
-                    dc,
-                    px(24, dpi),
-                    px(22, dpi),
-                    hicon,
-                    px(40, dpi),
-                    px(40, dpi),
-                    0,
-                    null_mut(),
-                    DI_NORMAL,
-                );
+            let fill =
+                |x, y, w, h, radius, color| box_fill(dc, r(x, y, w, h), px(radius * 2, dpi), color);
+            fill(24, 26, 40, 40, 12, LIME);
+            for (x, y, h) in [
+                (31, 44, 5),
+                (37, 40, 13),
+                (43, 34, 24),
+                (48, 40, 13),
+                (54, 43, 7),
+            ] {
+                fill(x, y, 3, h, 2, PILL);
             }
-            text(dc, "TinyFlow", r(75, 19, 310, 29), heading, WHITE, SINGLE);
+            text(dc, "TinyFlow", r(74, 23, 310, 30), heading, WHITE, SINGLE);
             text(
                 dc,
                 "Offline dictation",
-                r(76, 49, 310, 16),
-                regular,
+                r(75, 54, 310, 16),
+                small,
                 MUTED,
                 SINGLE,
             );
             text(
                 dc,
                 "Language models",
-                r(24, 79, 368, 20),
+                r(24, 87, 409, 21),
                 strong,
                 WHITE,
                 SINGLE,
             );
-            box_fill(dc, r(24, 104, 368, 222), px(15, dpi), CARD);
+            fill(24, 124, 409, 185 - shift, 16, CARD);
             text(
                 dc,
                 "Selected languages",
-                r(36, 112, 344, 16),
-                regular,
+                r(38, 137, 230, 18),
+                small,
                 MUTED,
                 SINGLE,
             );
-            if empty {
+            if rows.is_empty() {
                 text(
                     dc,
                     "Add a language to get started.",
-                    r(36, 147, 344, 24),
+                    r(38, 164, 381, 39),
                     regular,
                     MUTED,
                     SINGLE,
                 );
             }
-            box_fill(dc, r(24, 336, 368, 69), px(15, dpi), CARD);
-            text(
-                dc,
-                "Start automatically",
-                r(36, 345, 250, 22),
-                strong,
-                WHITE,
-                SINGLE,
+            let first = self.first_row.get();
+            if rows.len() > VISIBLE_ROWS {
+                text(
+                    dc,
+                    &format!("{}/{}", first + 1, rows.len()),
+                    r(352, 133, 60, 26),
+                    small,
+                    MUTED,
+                    SINGLE | DT_CENTER,
+                );
+            }
+            fill(24, 327 - shift, 409, 175, 16, CARD);
+            self.setting_label(dc, "Recording limit", r(38, 409 - shift, 220, 38));
+            let shortcut_width =
+                (text_width(dc, &model.shortcut, strong) + px(20, dpi)).min(px(198, dpi));
+            let shortcut = rect(
+                px(419, dpi) - shortcut_width,
+                px(459 - shift, dpi),
+                shortcut_width,
+                px(29, dpi),
             );
+            let mut label = r(38, 459 - shift, 381, 29);
+            label.right = shortcut.left - px(12, dpi);
+            self.setting_label(dc, "Start or finish dictation", label);
+            box_fill(dc, shortcut, px(14, dpi), BUTTON);
             text(
                 dc,
-                "Start or finish dictation",
-                r(36, 375, 185, 20),
-                regular,
-                MUTED,
-                SINGLE,
-            );
-            box_fill(dc, r(222, 374, 158, 22), px(6, dpi), BUTTON);
-            text(
-                dc,
-                &shortcut,
-                r(227, 374, 148, 22),
+                &model.shortcut,
+                shortcut,
                 strong,
                 WHITE,
                 SINGLE | DT_CENTER,
             );
-            box_fill(dc, r(24, 415, 368, 82), px(15, dpi), CARD);
-            text(
-                dc,
-                "Live captions",
-                r(36, 424, 250, 22),
-                strong,
-                WHITE,
-                SINGLE,
-            );
-            text(
-                dc,
-                "Recording limit",
-                r(36, 455, 185, 24),
-                regular,
-                MUTED,
-                SINGLE,
-            );
-            let status = if status.is_empty() {
-                if busy {
-                    "Downloading…"
-                } else {
-                    ""
-                }
+            let status = if model.status.is_empty() && model.busy {
+                "Downloading…"
             } else {
-                &status
+                &model.status
             };
             text(
                 dc,
                 status,
-                r(24, 509, 254, 37),
-                regular,
+                r(24, 521 - shift, 274, 39),
+                small,
                 MUTED,
                 DT_WORDBREAK | DT_END_ELLIPSIS,
             );
-            DeleteObject(heading);
-            DeleteObject(strong);
         });
     }
 
-    unsafe fn draw_button(&self, item: &DRAWITEMSTRUCT) {
+    unsafe fn draw_button(&self, item: &DRAWITEMSTRUCT, id: usize) {
         let dpi = self.dpi.get();
-        let id = (item.CtlID as usize).wrapping_sub(100);
+        let dc = item.hDC;
+        let bounds = item.rcItem;
+        let w = bounds.right;
+        let h = bounds.bottom;
+        let [_, _, strong, _] = self.fonts.get();
         let disabled = IsWindowEnabled(item.hwndItem) == 0;
-        let pressed = item.itemState & 1 != 0;
-        let on = match id {
-            AUTO => self.model.borrow().auto,
-            CAPTIONS => self.model.borrow().live_captions,
-            _ => false,
-        };
-        let accent = (id == ADD || on) && !disabled;
-        let parent_color = if id == QUIT { BG } else { CARD };
-        box_fill(item.hDC, item.rcItem, 0, parent_color);
-        let surface = if pressed && accent {
-            rgb(189, 221, 108)
-        } else if pressed {
-            BORDER
-        } else if accent {
-            LIME
-        } else if disabled || id == QUIT {
-            parent_color
-        } else {
-            BUTTON
-        };
-        box_fill(item.hDC, item.rcItem, px(8, dpi), surface);
-        let label = match id {
-            SELECT => "Select",
-            REMOVE => "Remove",
-            ADD => "Add / download",
-            AUTO | CAPTIONS if on => "On",
-            AUTO | CAPTIONS => "Off",
-            QUIT => "Quit TinyFlow",
-            _ => "",
-        };
-        text(
-            item.hDC,
-            label,
-            item.rcItem,
-            self.font.get(),
-            if accent {
-                PILL
-            } else if disabled {
-                DIM
+        let pressed = item.itemState & ODS_SELECTED != 0;
+        let hot = self.hover.get() == Some(id) && !disabled;
+        let open = self.popup.get() == Some(id);
+        let backdrop = if id == QUIT || id == CLOSE { BG } else { CARD };
+        box_fill(dc, bounds, 0, backdrop);
+        let surface = match id {
+            CLOSE | QUIT => Some(if pressed {
+                rgb(168, 36, 48)
+            } else if hot {
+                rgb(218, 57, 69)
             } else {
-                WHITE
-            },
-            SINGLE | DT_CENTER,
+                rgb(200, 50, 62)
+            }),
+            ADD if !disabled => Some(if pressed {
+                rgb(189, 221, 108)
+            } else if hot {
+                rgb(231, 255, 174)
+            } else {
+                LIME
+            }),
+            PICKER | LIMIT | ADD => Some(if pressed {
+                BORDER
+            } else if hot || open {
+                HOVER
+            } else {
+                BUTTON
+            }),
+            AUTO | CAPTIONS if pressed || hot => Some(rgb(43, 45, 40)),
+            SELECT..=5 => Some(if pressed {
+                BORDER
+            } else if hot {
+                HOVER
+            } else {
+                rgb(42, 44, 40)
+            }),
+            _ if pressed => Some(BORDER),
+            _ if hot => Some(BUTTON),
+            _ => None,
+        };
+        if let Some(color) = surface {
+            let diameter = if matches!(id, LIMIT | CLOSE | QUIT) {
+                h
+            } else {
+                px(20, dpi)
+            };
+            box_fill(dc, bounds, diameter, color);
+        }
+        let ink = if matches!(id, CLOSE | QUIT) {
+            rgb(255, 255, 255)
+        } else if id == ADD && !disabled {
+            PILL
+        } else if disabled {
+            DIM
+        } else {
+            WHITE
+        };
+        match id {
+            AUTO | CAPTIONS => {
+                let model = self.model.borrow();
+                let (label, on) = if id == AUTO {
+                    ("Start automatically", model.auto)
+                } else {
+                    ("Live captions", model.live_captions)
+                };
+                self.setting_label(dc, label, rect(0, 0, w - px(54, dpi), h));
+                let x = w - px(44, dpi);
+                let cy = h / 2;
+                box_fill(
+                    dc,
+                    rect(x, cy - px(11, dpi), px(44, dpi), px(22, dpi)),
+                    px(22, dpi),
+                    if on { LIME } else { BORDER },
+                );
+                box_fill(
+                    dc,
+                    rect(
+                        x + if on { px(21, dpi) } else { -px(1, dpi) },
+                        cy - px(12, dpi),
+                        px(24, dpi),
+                        px(24, dpi),
+                    ),
+                    px(24, dpi),
+                    if on { PILL } else { WHITE },
+                );
+            }
+            PICKER | LIMIT => {
+                let label = self
+                    .option_label(id, self.option_selection(id))
+                    .unwrap_or_else(|| "No languages available".into());
+                text(
+                    dc,
+                    &label,
+                    rect(px(14, dpi), 0, w - px(43, dpi), h),
+                    strong,
+                    ink,
+                    SINGLE,
+                );
+                let x = if id == LIMIT { 113 } else { 170 };
+                stroke(
+                    dc,
+                    &if open {
+                        [(x - 4, 21), (x, 17), (x + 4, 21)]
+                    } else {
+                        [(x - 4, 17), (x, 21), (x + 4, 17)]
+                    },
+                    dpi,
+                    ink,
+                );
+            }
+            SELECT | 4 => {
+                let rows = self.rows.borrow();
+                let model = self.model.borrow();
+                if let Some(&index) = rows.get(self.first_row.get() + (id - SELECT) / 2) {
+                    let (code, label) = &model.languages[index];
+                    let active = code == &model.current;
+                    text(
+                        dc,
+                        label,
+                        rect(px(10, dpi), 0, w - px(90, dpi), h),
+                        self.fonts.get()[1],
+                        WHITE,
+                        SINGLE,
+                    );
+                    if active {
+                        let badge = rect(
+                            w - px(66, dpi),
+                            (h - px(24, dpi)) / 2,
+                            px(62, dpi),
+                            px(24, dpi),
+                        );
+                        box_fill(dc, badge, px(24, dpi), BUTTON);
+                        text(
+                            dc,
+                            "Active",
+                            badge,
+                            self.fonts.get()[0],
+                            LIME,
+                            SINGLE | DT_CENTER,
+                        );
+                    }
+                }
+            }
+            REMOVE | 5 => {
+                stroke(dc, &[(13, 15), (25, 15)], dpi, MUTED);
+                stroke(dc, &[(16, 13), (22, 13)], dpi, MUTED);
+                stroke(dc, &[(14, 17), (15, 25), (23, 25), (24, 17)], dpi, MUTED);
+                stroke(dc, &[(18, 18), (18, 22)], dpi, MUTED);
+                stroke(dc, &[(21, 18), (21, 22)], dpi, MUTED);
+            }
+            CLOSE => {
+                stroke(dc, &[(11, 11), (20, 20)], dpi, ink);
+                stroke(dc, &[(19, 11), (10, 20)], dpi, ink);
+            }
+            BACK | NEXT => {
+                let sign = if id == BACK { -1 } else { 1 };
+                stroke(
+                    dc,
+                    &[(15 - 2 * sign, 9), (15 + 2 * sign, 13), (15 - 2 * sign, 17)],
+                    dpi,
+                    if disabled { DIM } else { MUTED },
+                );
+            }
+            _ => {
+                let label = match id {
+                    ADD => "Add / download",
+                    QUIT => "Quit TinyFlow",
+                    _ => "Select",
+                };
+                text(
+                    dc,
+                    label,
+                    bounds,
+                    strong,
+                    if matches!(id, SELECT | 4) && !hot {
+                        MUTED
+                    } else {
+                        ink
+                    },
+                    SINGLE | DT_CENTER,
+                );
+            }
+        }
+        if item.itemState & ODS_FOCUS != 0
+            && SendMessageW(item.hwndItem, WM_QUERYUISTATE, 0, 0) & UISF_HIDEFOCUS as isize == 0
+        {
+            focus_outline(dc, bounds, dpi, if id == ADD { PILL } else { LIME });
+        }
+    }
+
+    unsafe fn draw_option(&self, item: &DRAWITEMSTRUCT) {
+        let Some(id) = self.popup.get() else { return };
+        let row = item.itemID as usize;
+        let Some(label) = self.option_label(id, row) else {
+            return;
+        };
+        let dpi = self.dpi.get();
+        let r = item.rcItem;
+        let dc = item.hDC;
+        let count = SendMessageW(item.hwndItem, LB_GETCOUNT, 0, 0) as i32;
+        let mut bounds = rect(0, 0, 0, 0);
+        GetClientRect(item.hwndItem, &mut bounds);
+        let scrolling = count > bounds.bottom / px(OPTION_HEIGHT, dpi);
+        let selected = self.option_selection(id) == row;
+        let highlighted = item.itemState & ODS_SELECTED != 0;
+        box_fill(dc, r, 0, FLYOUT);
+        let inner = rect(
+            px(4, dpi),
+            r.top + px(2, dpi),
+            r.right - px(if scrolling { 15 } else { 8 }, dpi),
+            r.bottom - r.top - px(4, dpi),
         );
-        if item.itemState & ODS_FOCUS != 0 {
-            let mut focus = item.rcItem;
-            InflateRect(&mut focus, -px(3, dpi), -px(3, dpi));
-            DrawFocusRect(item.hDC, &focus);
+        if highlighted || self.popup_hover.get() == Some(row) {
+            box_fill(
+                dc,
+                inner,
+                r.bottom - r.top - px(4, dpi),
+                if highlighted { HOVER } else { BUTTON },
+            );
+        }
+        text(
+            dc,
+            &label,
+            rect(
+                px(14, dpi),
+                r.top,
+                inner.right - px(36, dpi),
+                r.bottom - r.top,
+            ),
+            self.fonts.get()[1],
+            if selected { LIME } else { WHITE },
+            SINGLE,
+        );
+        if selected {
+            let x = inner.right - px(17, dpi);
+            let y = r.top + (r.bottom - r.top) / 2;
+            let points = [
+                POINT {
+                    x: x - px(5, dpi),
+                    y,
+                },
+                POINT {
+                    x: x - px(2, dpi),
+                    y: y + px(3, dpi),
+                },
+                POINT {
+                    x: x + px(4, dpi),
+                    y: y - px(4, dpi),
+                },
+            ];
+            let pen = CreatePen(PS_SOLID, px(2, dpi), LIME);
+            let old = SelectObject(dc, pen);
+            Polyline(dc, points.as_ptr(), points.len() as i32);
+            SelectObject(dc, old);
+            DeleteObject(pen);
+        }
+        if scrolling {
+            let top = SendMessageW(item.hwndItem, LB_GETTOPINDEX, 0, 0) as i32;
+            let visible = bounds.bottom / px(OPTION_HEIGHT, dpi);
+            let track = bounds.bottom - px(12, dpi);
+            let thumb = (track * visible / count).max(px(18, dpi));
+            let y = px(6, dpi) + (track - thumb) * top / (count - visible);
+            let saved = SaveDC(dc);
+            IntersectClipRect(dc, r.left, r.top, r.right, r.bottom);
+            box_fill(
+                dc,
+                rect(r.right - px(7, dpi), y, px(3, dpi), thumb),
+                px(3, dpi),
+                MUTED,
+            );
+            RestoreDC(dc, saved);
         }
     }
 }
@@ -785,6 +1219,20 @@ impl Overlay {
     unsafe fn place(&self, hwnd: HWND, work: &RECT) {
         let dpi = dpi(hwnd);
         self.dpi.set(dpi);
+        if self.recovery.get().is_some() {
+            let dc = GetDC(hwnd);
+            if !dc.is_null() {
+                let face = font(dpi, 15, 650);
+                let discard =
+                    (text_width(dc, RECOVERY_DISCARD, face) + px(32, dpi)) * 96 / dpi as i32;
+                let keep = (text_width(dc, RECOVERY_KEEP, face) + px(32, dpi)) * 96 / dpi as i32;
+                let extra = (PANEL_W - 32 - discard - keep).max(0);
+                self.recovery_widths
+                    .set((discard + extra / 2, keep + extra - extra / 2));
+                DeleteObject(face);
+                ReleaseDC(hwnd, dc);
+            }
+        }
         let (width, height) = if self.recovery.get().is_some() {
             (PANEL_W, RECOVERY_H)
         } else if self.caption_visible() {
@@ -816,11 +1264,12 @@ impl Overlay {
         let mut y = (lparam >> 16) as i16 as i32;
         let dpi = self.dpi.get();
         if self.recovery.get().is_some() {
+            let (discard, keep) = self.recovery_widths.get();
             if (px(49, dpi)..px(84, dpi)).contains(&y) {
-                if (px(12, dpi)..px(192, dpi)).contains(&x) {
+                if (px(12, dpi)..px(12 + discard, dpi)).contains(&x) {
                     return 2;
                 }
-                if (px(200, dpi)..px(380, dpi)).contains(&x) {
+                if (px(20 + discard, dpi)..px(20 + discard + keep, dpi)).contains(&x) {
                     return 11;
                 }
             }
@@ -873,8 +1322,12 @@ impl Overlay {
                     WHITE,
                     SINGLE | DT_CENTER,
                 );
-                for (x, id, label) in [(12, 2, "Discard"), (200, 11, "Keep transcript")] {
-                    let button = panel_rect(x, 49, 180, 35);
+                let (discard, keep) = self.recovery_widths.get();
+                for (x, width, id, label) in [
+                    (12, discard, 2, RECOVERY_DISCARD),
+                    (20 + discard, keep, 11, RECOVERY_KEEP),
+                ] {
+                    let button = panel_rect(x, 49, width, 35);
                     let color = if id == 11 {
                         if active(id) {
                             rgb(231, 255, 174)
@@ -974,7 +1427,21 @@ impl Overlay {
 unsafe extern "system" fn center_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     if let Some(state) = state::<Center>(hwnd, msg, l) {
         match msg {
+            WM_NCHITTEST => {
+                let mut point = POINT {
+                    x: l as i16 as i32,
+                    y: (l >> 16) as i16 as i32,
+                };
+                ScreenToClient(hwnd, &mut point);
+                let dpi = state.dpi.get();
+                if (0..px(80, dpi)).contains(&point.y)
+                    && (0..px(control_rect(CLOSE, state.compact()).left, dpi)).contains(&point.x)
+                {
+                    return HTCAPTION as LRESULT;
+                }
+            }
             WM_CLOSE => {
+                state.close_popup(false);
                 ShowWindow(hwnd, SW_HIDE);
                 return 0;
             }
@@ -984,17 +1451,35 @@ unsafe extern "system" fn center_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
                 return 0;
             }
             WM_COMMAND if l != 0 => {
-                state.command((w & 0xffff).wrapping_sub(100), (w >> 16) as u32);
+                state.command(hwnd, (w & 0xffff).wrapping_sub(100), (w >> 16) as u32);
                 return 0;
             }
             WM_DRAWITEM if l != 0 => {
-                state.draw_button(&*(l as *const _));
+                let item = &*(l as *const DRAWITEMSTRUCT);
+                let id = (item.CtlID as usize).wrapping_sub(100);
+                if id == OPTIONS {
+                    state.draw_option(item);
+                } else if id < OPTIONS {
+                    state.draw_button(item, id);
+                }
                 return 1;
+            }
+            WM_MEASUREITEM if l != 0 => {
+                let item = &mut *(l as *mut MEASUREITEMSTRUCT);
+                if item.CtlID as usize == 100 + OPTIONS {
+                    item.itemHeight = px(OPTION_HEIGHT, state.dpi.get()) as u32;
+                    return 1;
+                }
             }
             WM_CTLCOLORLISTBOX | WM_CTLCOLORSTATIC => {
                 SetTextColor(w as HDC, WHITE);
-                SetBkColor(w as HDC, CARD);
-                return state.bg as LRESULT;
+                SetBkColor(w as HDC, FLYOUT);
+                return state.flyout_brush as LRESULT;
+            }
+            WM_MOUSEWHEEL => {
+                let delta = ((w >> 16) as u16 as i16) as i32;
+                state.scroll_rows(hwnd, if delta > 0 { -1 } else { 1 });
+                return 0;
             }
             WM_DPICHANGED => {
                 suggested(hwnd, l);
@@ -1005,6 +1490,109 @@ unsafe extern "system" fn center_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
         }
     }
     DefWindowProcW(hwnd, msg, w, l)
+}
+
+unsafe extern "system" fn center_control_proc(
+    hwnd: HWND,
+    msg: u32,
+    w: WPARAM,
+    l: LPARAM,
+    id: usize,
+    data: usize,
+) -> LRESULT {
+    let state = &*(data as *const Center);
+    if msg == WM_NCDESTROY {
+        RemoveWindowSubclass(hwnd, Some(center_control_proc), id);
+        return DefSubclassProc(hwnd, msg, w, l);
+    }
+    if id == OPTIONS {
+        match msg {
+            WM_GETDLGCODE => return DLGC_WANTALLKEYS as LRESULT,
+            WM_KEYDOWN if w as u32 == VK_TAB as u32 => {
+                if let Some(anchor) = state.popup.get() {
+                    let parent = GetParent(hwnd);
+                    let backwards = GetKeyState(VK_SHIFT as i32) < 0;
+                    state.close_popup(true);
+                    let next = GetNextDlgTabItem(parent, state.child(anchor), backwards as BOOL);
+                    if !next.is_null() {
+                        SetFocus(next);
+                    }
+                }
+                return 0;
+            }
+            WM_KEYDOWN if w as u32 == VK_RETURN as u32 => {
+                state.commit_option();
+                return 0;
+            }
+            WM_KEYDOWN if w as u32 == VK_ESCAPE as u32 => {
+                state.close_popup(true);
+                return 0;
+            }
+            WM_LBUTTONUP => {
+                let result = DefSubclassProc(hwnd, msg, w, l);
+                if state.popup.get().is_some() {
+                    state.commit_option();
+                }
+                return result;
+            }
+            WM_MOUSEMOVE => {
+                let hit = SendMessageW(hwnd, LB_ITEMFROMPOINT, 0, l);
+                let row = if (hit as usize >> 16) == 0 {
+                    Some(hit as usize & 0xffff)
+                } else {
+                    None
+                };
+                if state.popup_hover.replace(row) != row {
+                    InvalidateRect(hwnd, null(), 0);
+                }
+                let mut track = TRACKMOUSEEVENT {
+                    cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+                    dwFlags: TME_LEAVE,
+                    hwndTrack: hwnd,
+                    dwHoverTime: 0,
+                };
+                TrackMouseEvent(&mut track);
+            }
+            WM_MOUSELEAVE => {
+                state.popup_hover.set(None);
+                InvalidateRect(hwnd, null(), 0);
+            }
+            WM_MOUSEWHEEL | WM_KEYDOWN => {
+                let result = DefSubclassProc(hwnd, msg, w, l);
+                InvalidateRect(hwnd, null(), 0);
+                return result;
+            }
+            _ => {}
+        }
+    } else {
+        match msg {
+            WM_MOUSEMOVE => {
+                if state.hover.replace(Some(id)) != Some(id) {
+                    InvalidateRect(hwnd, null(), 0);
+                }
+                let mut track = TRACKMOUSEEVENT {
+                    cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+                    dwFlags: TME_LEAVE,
+                    hwndTrack: hwnd,
+                    dwHoverTime: 0,
+                };
+                TrackMouseEvent(&mut track);
+            }
+            WM_MOUSELEAVE => {
+                if state.hover.get() == Some(id) {
+                    state.hover.set(None);
+                    InvalidateRect(hwnd, null(), 0);
+                }
+            }
+            WM_MOUSEWHEEL => {
+                let delta = ((w >> 16) as u16 as i16) as i32;
+                state.scroll_rows(GetParent(hwnd), if delta > 0 { -1 } else { 1 });
+                return 0;
+            }
+            _ => {}
+        }
+    }
+    DefSubclassProc(hwnd, msg, w, l)
 }
 
 unsafe extern "system" fn overlay_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
@@ -1202,6 +1790,44 @@ unsafe fn suggested(hwnd: HWND, l: LPARAM) {
         r.bottom - r.top,
         SWP_NOACTIVATE | SWP_NOZORDER,
     );
+}
+
+unsafe fn window_label(hwnd: HWND, label: &str) {
+    SetWindowTextW(hwnd, wide(label).as_ptr());
+}
+
+unsafe fn round_region(hwnd: HWND, width: i32, height: i32, radius: i32) {
+    let region = CreateRoundRectRgn(0, 0, width + 1, height + 1, radius, radius);
+    if !region.is_null() && SetWindowRgn(hwnd, region, 1) == 0 {
+        DeleteObject(region);
+    }
+}
+
+unsafe fn text_width(dc: HDC, value: &str, face: HFONT) -> i32 {
+    let old = SelectObject(dc, face);
+    let mut size: SIZE = zeroed();
+    let value: Vec<u16> = value.encode_utf16().collect();
+    GetTextExtentPoint32W(dc, value.as_ptr(), value.len() as i32, &mut size);
+    SelectObject(dc, old);
+    size.cx
+}
+
+unsafe fn focus_outline(dc: HDC, r: RECT, dpi: u32, color: u32) {
+    let pen = CreatePen(PS_SOLID, px(1, dpi), color);
+    let old_pen = SelectObject(dc, pen);
+    let old_brush = SelectObject(dc, GetStockObject(NULL_BRUSH));
+    RoundRect(
+        dc,
+        r.left + px(1, dpi),
+        r.top + px(1, dpi),
+        r.right - px(1, dpi),
+        r.bottom - px(1, dpi),
+        px(16, dpi),
+        px(16, dpi),
+    );
+    SelectObject(dc, old_brush);
+    SelectObject(dc, old_pen);
+    DeleteObject(pen);
 }
 
 unsafe fn pill_region(hwnd: HWND, dpi: u32) {
